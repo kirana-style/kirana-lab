@@ -650,9 +650,15 @@ function harmless(
       value.replace(ZERO_SHADOW, "").replace(/,\s*$/, "").trim() || "none"
     return same(clean(left[property]!), clean(right[property]!))
   }
+  // Chrome 158 computes `flex-start` and `flex-end` as `flow-start` and `flow-end`.
   const equivalent = (value: string) =>
-    ({ "flex-start": "start", "flex-end": "end", normal: "0px" })[value] ??
-    value
+    ({
+      "flex-start": "start",
+      "flex-end": "end",
+      "flow-start": "start",
+      "flow-end": "end",
+      normal: "0px",
+    })[value] ?? value
   if (equivalent(left[property]!) === equivalent(right[property]!)) return true
   if (property === "height" || property === "grid-template-rows") {
     const a = numbers(left[property]!)
