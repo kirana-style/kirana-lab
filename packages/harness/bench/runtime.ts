@@ -305,6 +305,8 @@ async function measure(
       ) => void
       for (let i = 0; i < 10; i++) {
         run(i % 2 ? roots.dark : roots.light)
+        // Reading a height forces the layout the switch costs; the value is not wanted.
+        // oxlint-disable-next-line typescript/no-meaningless-void-operator
         void document.documentElement.offsetHeight
       }
     },
