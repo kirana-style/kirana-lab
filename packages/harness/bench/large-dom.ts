@@ -1,9 +1,9 @@
 /**
- * The large-dom corpus (METHODOLOGY.md, KRN-BENCH-002): an ERP order table of 1,000 to 10,000 rows,
+ * The large-dom corpus (METHODOLOGY.md, KRN-BENCH-002): an ERP order table of 1,000 to 25,000 rows,
  * in every implementation, measured through the interactions a person has with one.
  *
  *   bun bench/large-dom.ts [--sizes 1000,5000,10000] [--rounds 20] [--throttle 4] [--serve]
- *                          [--json out.json]
+ *                          [--json out.json] [--naming kirana-dense|kirana-hashed]
  *
  * `measureLargeDom` does the same from another script (`src/run.ts`).
  *
@@ -41,7 +41,7 @@ import type { Naming } from "../src/targets.ts"
 
 const repository = path.resolve(import.meta.dirname, "../../..")
 
-/** The sizes a session measures by default; 25,000 is opt-in (see above). */
+/** The sizes this script measures when run alone (a session passes its own); 25,000 is opt-in. */
 export const SIZES = [1000, 5000, 10000]
 
 const BUILDS = {

@@ -6,6 +6,7 @@
  * 3020–3024 (`KIRANA_NAMING_URL`).
  *
  *   bun conformance/run.ts [--app web|blocks|examples|large-dom|scale-curve] [--serve] [--shard 1/3] [--states] [--motion]
+ *                          [--naming kirana-dense|kirana-hashed]
  *
  * Every app has fixed ports; `KIRANA_URL`, `STYLEX_URL`, `STYLEX_SWC_URL` and `TAILWIND_URL`
  * override them:
@@ -17,10 +18,10 @@
  *   large-dom 3003    3331    3332      3333
  *   scale-curve 3004  3341    3342      3343
  *
- * `--serve` starts `vite preview` for the four builds first and stops them at the end. The baseline
- * checkouts are `STYLEX_DIR`, `STYLEX_SWC_DIR` and `TAILWIND_DIR`, by default `baselines/stylex`,
- * `baselines/stylex-swc` and `baselines/tailwind` in this repository; every build must already
- * exist (`dist/`).
+ * `--serve` starts `vite preview` for every build first (four, five with `--naming`) and stops them
+ * at the end. The baseline checkouts are `STYLEX_DIR`, `STYLEX_SWC_DIR` and `TAILWIND_DIR`, by
+ * default `baselines/stylex`, `baselines/stylex-swc` and `baselines/tailwind` in this repository;
+ * every build must already exist (`dist/`).
  *
  * `web` compares its one page, large-dom its table at 40 rows, and scale-curve the components
  * `scripts/scale-curve.ts` last wrote; `blocks` and `examples` crawl every

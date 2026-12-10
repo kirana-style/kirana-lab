@@ -55,17 +55,19 @@ correction.
 
 ## Pass criteria
 
-Three comparisons per app:
+Three comparisons per app, and a fourth with `--naming`, as every session runs it:
 
 | Comparison                  | Arbiter                              | Fails on                                                                                                                                              |
 | --------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Kirana against StyleX port  | the Tailwind original (`--original`) | any difference, except where Kirana matches the Tailwind original: then the StyleX port was wrong, and the difference is listed as `corrected`        |
 | Kirana against the original | the StyleX port (`--port-of`)        | any difference the StyleX port does not share: a difference both have with the same value is `inherited` from the port, a decision made there already |
 | SWC against Babel           | none                                 | any difference: the two compile the same sources, so a difference is the compiler's                                                                   |
+| Kirana's other naming       | none                                 | any difference: `kirana-hashed` (or `kirana-dense`) builds the same sources, so a difference is the renaming's                                        |
 
 So the gate is: **Kirana renders exactly like the StyleX port, except where it renders like the
-Tailwind original instead.** The same arbiters apply to interactive states. `expected-differences.json` can still list an exception by element,
-property and optional route pattern (a regular expression), with a reason; it is empty today.
+Tailwind original instead.** The same arbiters apply to interactive states.
+`expected-differences.json` can still list an exception by element, property and optional route
+pattern (a regular expression), with a reason; it is empty today.
 
 ## What to prepare
 
@@ -99,22 +101,28 @@ bun run conformance --app examples --serve --states --paths /dialog,/menubar,/se
 
 | Option            | Effect                                                                                 |
 | ----------------- | -------------------------------------------------------------------------------------- |
-| `--app <name>`    | `web` (default), `blocks` or `examples`                                                |
+| `--app <name>`    | `web` (default), `blocks`, `examples`, `large-dom` or `scale-curve`                    |
 | `--serve`         | start and stop the preview servers; without it, serve them yourself on the ports below |
 | `--states [a,b]`  | compare interactive states instead of pages at rest (all, or the named ones)           |
 | `--paths /a,/b`   | compare only these routes instead of crawling                                          |
 | `--shard i/n`     | compare every n-th route of the sorted list (CI runs blocks and examples as 3 shards)  |
 | `--concurrency n` | routes compared at once (default 4)                                                    |
+| `--motion`        | also compare each animation's keyframes and timing                                     |
+| `--naming <name>` | also compare Kirana built with `kirana-dense` or `kirana-hashed` against the default   |
 
-| App        | Kirana | StyleX | Tailwind | StyleX (SWC) |
-| ---------- | ------ | ------ | -------- | ------------ |
-| `web`      | 3000   | 3301   | 3302     | 3303         |
-| `blocks`   | 3001   | 3311   | 3312     | 3313         |
-| `examples` | 3002   | 3321   | 3322     | 3323         |
+| App           | Kirana | StyleX | Tailwind | StyleX (SWC) |
+| ------------- | ------ | ------ | -------- | ------------ |
+| `web`         | 3000   | 3301   | 3302     | 3303         |
+| `blocks`      | 3001   | 3311   | 3312     | 3313         |
+| `examples`    | 3002   | 3321   | 3322     | 3323         |
+| `large-dom`   | 3003   | 3331   | 3332     | 3333         |
+| `scale-curve` | 3004   | 3341   | 3342     | 3343         |
 
-`KIRANA_URL`, `STYLEX_URL`, `STYLEX_SWC_URL` and `TAILWIND_URL` override the ports. Routes are not hand-kept:
-`blocks` and `examples` crawl every same-origin link on the index page, plus every iframe those pages
-embed (`/view/<name>`); `web` is its one page.
+`KIRANA_URL`, `STYLEX_URL`, `STYLEX_SWC_URL` and `TAILWIND_URL` override the ports, and
+`KIRANA_NAMING_URL` the naming build's (3020 to 3024). Routes are not hand-kept: `blocks` and
+`examples` crawl every same-origin link on the index page, plus every iframe those pages embed
+(`/view/<name>`); `web` is its one page, `large-dom` its table at 40 rows and `scale-curve` the
+components `scripts/scale-curve.ts` last wrote.
 
 Without `--serve`, start each server yourself, for example `cd apps/blocks && bunx vite preview --port
 3001 --strictPort`, and the same in each baseline checkout.
@@ -141,6 +149,7 @@ bun conformance/compare.ts --actual http://localhost:8787 --expected http://loca
 | `--expected-differences <file>` | the reviewed exceptions from that project's list instead of this one's                            |
 | `--trigger <state>=<selector>`  | a state's trigger where both sites mark it differently from these apps; repeatable                |
 | `--group <selector>`            | pair elements within each match, keyed by its title (its first child's text), not across the page |
+| `--expected-cache <dir>`        | keep the expected site's captures in `<dir>` and read them back, for a site pinned at one commit  |
 
 React Aria's `DialogTrigger` renders no element, so a dialog there opens from the button inside it:
 `--trigger 'dialog-open=[data-slot="example-content"] button'`. An exception may name `*` as its
@@ -180,20 +189,21 @@ the component's entries wins and why.
 
 ## In CI
 
-The `conformance` job (and `baselines`, which only feeds it) is in `.github/workflows/ci.yml` but
-disabled with `if: false`: comparing every route in a browser is slow on hosted runners. Remove both
-`if: false` lines to run it on every push again. It is a matrix of seven jobs: `web`, `blocks` 1/3–3/3
-and `examples` 1/3–3/3. Each checks out the baselines as worktrees, downloads the builds, installs
-Chromium and runs `bun run conformance --app <app> --serve --shard <i/n>`, then the same with
-`--states`, and uploads its reports as the `conformance-<app>[-<shard>]` artifact.
+Every benchmark session runs conformance (`.github/workflows/bench.yml`). Its `conformance` job
+builds the three apps and large-dom once with every implementation and compares each at rest
+(`bun packages/harness/src/run.ts --only-conformance`, which calls `run.ts --serve` per app); the
+`scale-curve` job compares each size right after building it. A session that does not pass is
+published as a prerelease, which the site never reads (fairness rule 8). Pull requests do not run
+it: `ci.yml` builds every implementation, but comparing every route in a browser is too slow for
+each push.
 
 The same commands run anywhere with the preparation above, so any other pipeline can call them.
 
 ## Files
 
-| File                        | Role                                                            |
-| --------------------------- | --------------------------------------------------------------- |
-| `run.ts`                    | one app: ports, `--serve`, both comparisons with their arbiters |
-| `compare.ts`                | one comparison: crawl, capture, diff, report                    |
-| `expected-differences.json` | reviewed exceptions, by comparison label                        |
-| `output/`                   | reports (git-ignored)                                           |
+| File                        | Role                                                        |
+| --------------------------- | ----------------------------------------------------------- |
+| `run.ts`                    | one app: ports, `--serve`, each comparison with its arbiter |
+| `compare.ts`                | one comparison: crawl, capture, diff, report                |
+| `expected-differences.json` | reviewed exceptions, by comparison label                    |
+| `output/`                   | reports (git-ignored)                                       |

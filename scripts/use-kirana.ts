@@ -1,7 +1,8 @@
 /**
  * Pins the Kirana corpus to one published Kirana release: `kirana-style` and every
- * `@kirana-style/*` entry in the root catalog take the version, and `bun install` then resolves it from npm. CI runs this with
- * the version a release just published, so a benchmark always names the exact Kirana it measured.
+ * `@kirana-style/*` entry in the root catalog take the version, and `bun install` then resolves it
+ * from npm. CI runs this with the version a release just published, so a benchmark always names
+ * the exact Kirana it measured.
  *
  *   bun scripts/use-kirana.ts 0.2.1
  *   bun scripts/use-kirana.ts latest     # whatever npm's `latest` tag points at

@@ -84,7 +84,7 @@ const largeDomSizes = option("large-dom-sizes", "1000,5000")
   .split(",")
   .map(Number)
 const largeDomThrottle = Number(option("large-dom-throttle", "4"))
-// Only the scale curve, or only the previous release, each for its own CI job: none of the rest.
+// Only the scale curve, the previous release or conformance, each a CI job of its own.
 const onlyScale = flag("only-scale-curve")
 const onlyPrevious = flag("only-previous")
 const onlyConformance = flag("only-conformance")

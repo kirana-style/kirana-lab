@@ -24,6 +24,7 @@ bun run bench --rounds 2 --warmup 0 --runtime-rounds 2 --apps web --no-conforman
 | `--no-scale-curve`     | off                        | Skip the scale curve (CI's `bench` job)                                                                    |
 | `--only-scale-curve`   | off                        | The scale curve alone (CI's `scale-curve` job)                                                             |
 | `--no-editor`          | off                        | Skip the editor (tier D)                                                                                   |
+| `--no-naming`          | off                        | Leave out Kirana built with its other naming (`kirana-hashed` from 0.4.0)                                  |
 | `--no-conformance`     | off                        | Skip the gate; the report then says the numbers are not to be quoted                                       |
 | `--no-runtime`         | off                        | Builds only                                                                                                |
 | `--only-previous`      | off                        | This release and the one before, the three apps' builds alone (CI's `previous` job; `sync-previous` first) |
@@ -59,7 +60,7 @@ and JavaScript raw, gzip and brotli, and the stylesheet's rule and declaration c
 app that is missing from any checkout, so a corpus is never compared against a smaller one
 (fairness rule 9).
 
-## The runtime benchmark (E-07, KRN-PERF-006)
+## The runtime benchmark (KRN-PERF-006)
 
 ```bash
 bun run bench:runtime --serve --rounds 20 --throttle 4,6
@@ -86,23 +87,25 @@ the same markup, because conformance proves it — and for each:
 The CPU is throttled (4× and 6×) because a desktop hides exactly the differences being looked for,
 and rounds are interleaved across the builds so that a machine that warms up does it to all of them.
 
-**What to prepare.** The same builds as conformance (`conformance/README.md`), and Chrome —
-`KIRANA_CHROME_CHANNEL=chrome` for an installed one, or `bunx playwright install chromium`.
+**What to prepare.** The same builds as conformance (`conformance/README.md`), and an installed
+Google Chrome, which it opens by default (`KIRANA_CHROME_CHANNEL` names another channel).
 
 **How to read it.** KRN-PERF-006 asks that Kirana's style recalculation and frame times are _not
 worse_ than the StyleX port's. Treat a difference under about 10 % as noise on a shared machine:
 the two produce one class per declaration and match a similar number of selectors per element, so
 they should land close. A large gap in either direction is a finding worth chasing.
 
-| Option       | Default | What it does                                                 |
-| ------------ | ------- | ------------------------------------------------------------ |
-| `--app`      | `web`   | Which app to open                                            |
-| `--route`    | `/`     | Which route; it must carry the toggle                        |
-| `--serve`    | off     | Start and stop the four preview servers                      |
-| `--rounds`   | `5`     | Interleaved rounds per build                                 |
-| `--throttle` | `4,6`   | CPU throttling rates                                         |
-| `--elements` | `6000`  | Grow the page to at least this many nodes                    |
-| `--also`     | —       | `label=path/to/app`: another build, measured beside the four |
+| Option       | Default | What it does                                                                 |
+| ------------ | ------- | ---------------------------------------------------------------------------- |
+| `--app`      | `web`   | Which app to open                                                            |
+| `--route`    | `/`     | Which route; it must carry the toggle                                        |
+| `--serve`    | off     | Start and stop the four preview servers                                      |
+| `--rounds`   | `20`    | Interleaved rounds per build                                                 |
+| `--throttle` | `4,6`   | CPU throttling rates                                                         |
+| `--elements` | `6000`  | Grow the page to at least this many nodes                                    |
+| `--naming`   | —       | `kirana-dense` or `kirana-hashed`: Kirana with its other naming, beside them |
+| `--also`     | —       | `label=path/to/app`: another build, measured beside the four                 |
+| `--json`     | —       | Write the samples to this file instead of printing them                      |
 
 **Investigating a difference.** Absolute times move with whatever else the machine is doing, so two
 runs cannot be compared — only the ratios within one run. To test _why_ a build is slower, build the

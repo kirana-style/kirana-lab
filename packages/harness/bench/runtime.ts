@@ -1,8 +1,9 @@
 /**
- * E-07 / KRN-PERF-006 — what the stylesheet costs the browser, not the build.
+ * KRN-PERF-006: what the stylesheet costs the browser, not the build.
  *
  *   bun bench/runtime.ts [--app web] [--route /] [--serve]
  *                        [--rounds 20] [--throttle 4,6] [--elements 6000] [--json out.json]
+ *                        [--naming kirana-dense|kirana-hashed] [--also label=/path/to/app]
  *
  * `measureRuntime` does the same from another script (`src/run.ts`), returning every run's numbers.
  *

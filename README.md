@@ -37,7 +37,7 @@ bun run sync-stylex-swc                           # the StyleX apps, copied for 
 (cd baselines/tailwind && bun install)
 
 vp run build                                      # every implementation, every app
-vp run check                                      # lint, types, shared versions, lockfiles
+vp run check                                      # format, lint, types, shared versions, lockfiles
 vp run test                                       # the harness's statistics and report
 
 bun run sync-previous                             # the corpus at the release before, beside it
@@ -51,7 +51,9 @@ When a shared dependency moves, change it in `versions.json`, then `bun run vers
 differently. After changing the StyleX baseline, `bun run sync-stylex-swc` copies it again.
 
 `bun run bench` builds every app cold for 10 interleaved rounds, checks conformance, measures the
-browser, drives the large-dom table at 1,000 and 5,000 rows, builds the scale curve at 100, 1,000 and 10,000 components, times the language server while editing, and writes `results.json` (every raw sample) and `report.md`. The harness's own guides:
+browser, drives the large-dom table at 1,000 and 5,000 rows, builds the scale curve at 100, 1,000
+and 10,000 components, times the language server while editing, and writes `results.json` (every
+raw sample) and `report.md`. The harness's own guides:
 [benchmarks](packages/harness/bench/README.md) and
 [conformance](packages/harness/conformance/README.md).
 
