@@ -12,10 +12,11 @@ published claims.
 **Machine:** Linux (WSL2), 12 cores, 31 GB. **Tools:** Bun 1.4.2, Node.js 24.21.0, Vite 8.
 **Date:** 2026-09-15.
 
-## Output and build changes (sprint 3, 2026-09-21)
+## Output and build changes (2026-09-21)
 
-Same machine, same three applications, measured before and after the output changes of S3-CSS-01 and
-S3-CSS-02. CSS is every client `.css` asset at `gzip -9`; JS is every client `.js` asset the same way.
+Same machine, same three applications, measured before and after two output changes: merged rules
+with folded selectors, and four-character names. CSS is every client `.css` asset at `gzip -9`; JS is
+every client `.js` asset the same way.
 
 | Corpus                                                       | CSS raw  | CSS gzip | Client JS gzip |
 | ------------------------------------------------------------ | -------- | -------- | -------------- |
@@ -25,10 +26,8 @@ S3-CSS-02. CSS is every client `.css` asset at `gzip -9`; JS is every client `.j
 
 Against StyleX's 228.6 kB raw, 63.0 kB CSS gzip and 1,596.0 kB JavaScript gzip: raw CSS still trails
 by 20.6 kB, CSS gzip wins by 1.3 kB, and CSS + JavaScript wins by 47.9 kB. The fourth character of the
-value hash is bought deliberately — it takes the chance of a build failing on a hash collision from
-1.5–3.1 % to 0.02–0.05 % — and both notes state the trade:
-[`design-notes/css-size.md`](../design-notes/css-size.md#round-two-2026-09-21) and
-[`design-notes/class-names.md`](../design-notes/class-names.md#why-the-value-segment-is-four-characters).
+value hash is bought deliberately: it takes the chance of a build failing on a hash collision from
+1.5–3.1 % to 0.02–0.05 %.
 
 Build-system measurements from the same round:
 
@@ -53,7 +52,7 @@ The warm build was never cached before because the native engine's task inputs u
 `crates/**` glob, which does not consult `.gitignore`: the `.profraw` files a coverage run leaves
 behind changed its hash, so every build rebuilt the engine and every app.
 
-## Work is proportional to styling (E-02) — 2026-09-22
+## Work is proportional to styling — 2026-09-22
 
 The claim behind the prefilter is that a styling system should cost what the styling costs, not what
 the dependency graph costs. Counted at the adapter boundary, on a production build of `apps/web`:
@@ -77,7 +76,7 @@ The engine-side share looks very different on a styling-dense tree, and should: 
 every file there carries styles. That is the same claim seen from the other end — the work follows
 the styling.
 
-## Runtime (E-07, KRN-PERF-006) — 2026-09-21
+## Runtime (KRN-PERF-006) — 2026-09-21
 
 `apps/web` at `/`, grown to about 6,200 elements, five interleaved rounds per build, the CPU
 throttled. Style recalculation and layout are the renderer's own numbers through the DevTools
@@ -113,9 +112,9 @@ interaction path is 6 ms and level with the port.
 
 ### Chasing it
 
-**It is not `:where()`.** The built stylesheet was patched with the safe unwrapping from
-`design-notes/css-size.md` — 217 of 496 wrappers removed, the rest kept where the ladder and
-specificity can disagree — and the benchmark re-run. Absolute times are not comparable between runs
+**It is not `:where()`.** The built stylesheet was patched with a safe unwrapping (217 of 496
+wrappers removed, the rest kept where the ladder and specificity can disagree) and the benchmark
+re-run. Absolute times are not comparable between runs
 (the machine was quieter for the second), so the number to read is the within-run ratio against
 StyleX, which each run measures under its own conditions:
 
@@ -166,8 +165,8 @@ recalculation is 5.5 % to 10.7 % more expensive. Those two numbers are the same 
 
 So the runtime gap and the raw-CSS gap are one finding, not two: longhand expansion produces more
 rules, and more rules cost both bytes and matching time. That is what buys merging per entry — a
-later style replaces the entries it names — and it is the same trade recorded in
-`design-notes/css-size.md`, now measured a second way.
+later style replaces the entries it names — and it is the raw-CSS trade above, measured a second
+way.
 
 ## Full three-way corpus (sprint 2)
 
@@ -280,6 +279,6 @@ The benchmark reports client CSS and JavaScript (every `.css` and `.js` under `d
 file); CI runs it with all three implementations and writes the table to the job summary. Rule counts were
 parsed from the minified CSS with a short script.
 
-## E-06 language server (2026-10-02)
+## Language server (KRN-DX-011, 2026-10-02)
 
 61 component files open, 300 hovers over 4587 targets, 60 edits; indexing 166.0 ms. Hover p50 0.3 ms, p95 1.2 ms (budget 50 ms); diagnostics after an edit p50 4.6 ms, p95 7.1 ms (budget 200 ms); memory 64 MB indexed, 65 MB at the end (budget 300 MB). All budgets met.

@@ -32,7 +32,7 @@ Upstream is pinned (`upstream/shadcn.json` records the commit, `481d523` here). 
 at a width, a scheme and a state are therefore the same on every run. Capturing them again is pure
 waste: they can be captured once and read back.
 
-`compare.ts` now takes `--expected-cache <dir>` (branch `feat/expected-cache` in this repository):
+`compare.ts` takes `--expected-cache <dir>`:
 
 - every capture of the expected site (rest, the states it can reach, each state) is written to
   `<dir>` the first time and read back after; the actual site is always captured;
@@ -92,11 +92,15 @@ capture (below). The cache for those 9 pages is 516 MB in 440 files.
 
 The same check, scoped to what a change can reach:
 
-1. **While fixing one thing**: one page, the style it concerns, rest only:
-   `vp run conformance -- --pages toggle-example --styles nova,sera --rest`. Seconds with a warm cache.
+1. **While fixing one thing**: one page, the style it concerns, rest only (in kirana-ui,
+   `vp run conformance -- --pages toggle-example --styles nova,sera --rest`). Seconds with a warm
+   cache.
 2. **When a component is done**: its page, every style, rest and states.
-3. **Before the pull request**: every page the branch touches (`vp run conformance:pr`, which
-   already finds them from the changed files), every style, once.
+3. **Before the pull request**: every page the branch touches, every style, once (kirana-ui's
+   `vp run conformance:pr` finds them from the changed files).
+
+Here, `--paths` names the routes a change reaches:
+`bun packages/harness/conformance/run.ts --app blocks --serve --paths /a,/b`.
 
 And read a run grouped by page, element and property (what was done by hand in this session):
 hundreds of differences are usually a handful of causes repeated across styles and widths.
@@ -134,14 +138,12 @@ So the browser stays the source of truth; what changes is how often each side is
 
 `Bun.WebView` works on Bun 1.4.3 under WSL2 with a display (`DISPLAY=:0`): both the default backend
 and `backend: "chrome"` start in 0.3 to 0.5 s and read computed styles (it drives headless Chrome,
-`HeadlessChrome/154`). The earlier note that it hangs no longer holds here. It is the same engine
+`HeadlessChrome/154`). It is the same engine
 Playwright drives, so it would not make a page cheaper to render; it could replace Playwright for
 one-off screenshots and reads without the dependency, but not to speed up conformance.
 
 ## Next
 
-- Merge `--expected-cache`. kirana-ui's `scripts/conformance.ts` already passes it when the harness
-  has it, under a directory named for the manifest's commit.
 - The fixed waits per capture (`settle`, 350 ms per width or scheme, 400 ms after a state) are most
   of the remaining time on a fast site. They exist for sites that repaint their theme from
   JavaScript; a site whose scheme is pure CSS could skip most of them. Worth measuring before

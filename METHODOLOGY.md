@@ -6,8 +6,8 @@ anyone may quote it. Every rule here is written so that a reader can check it ag
 
 ## The corpus
 
-One application set, written three times: a demo page (`apps/web`), sixty-odd shadcn/ui blocks
-(`apps/blocks`) and a page per component (`apps/examples`).
+One application set, written three times: a demo page (`apps/web`), shadcn/ui's blocks and the
+cards inside them (`apps/blocks`) and a page per component (`apps/examples`).
 
 | Implementation            | Where                       | Styling                                                   |
 | ------------------------- | --------------------------- | --------------------------------------------------------- |
@@ -156,8 +156,8 @@ too, beside this one in the same rounds, on one machine.
 ## Fairness rules
 
 1. **Same inputs.** Every dependency the implementations share is at one exact version
-   (`versions.json`), and `scripts/fairness.ts` compares what their lockfiles actually resolved. Anything they cannot
-   share is listed with its reason.
+   (`versions.json`), and `scripts/fairness.ts` compares what their lockfiles actually resolved.
+   Anything they cannot share is listed with its reason.
 2. **Published versions.** Every implementation is measured as users install it: StyleX, Tailwind
    and Kirana from npm, at versions recorded in the result. Kirana is never measured from source.
 3. **Recommended configuration.** Each uses its documented production setup, minified.
@@ -185,8 +185,8 @@ too, beside this one in the same rounds, on one machine.
   10,000 resamples). The bootstrap is unpaired: each side's rounds are resampled on their own, the
   ratio of the two resampled medians is taken, and the interval is the 2.5th to 97.5th percentile
   of those ratios. A size is the same in every round, so its interval is the ratio itself, and the
-  report shows it without one. A difference is reported as one only when the interval excludes 1.0; otherwise
-  it is "no clear difference".
+  report shows it without one. A difference is reported as one only when the interval excludes 1.0;
+  otherwise it is "no clear difference".
 - **Nothing to divide by.** A measure that is often 0, such as style recalculation while scrolling,
   can have a median of 0, or an interval a 0 leaves unbounded. Such a cell states no ratio: its
   medians are shown, and the comparison is left out rather than written as infinity.
