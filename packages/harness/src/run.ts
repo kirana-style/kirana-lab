@@ -63,7 +63,7 @@ import {
   versions,
 } from "./meta.ts"
 import { renderReport } from "./report.ts"
-import { tabulate } from "./results.ts"
+import { conformanceOutcome, tabulate } from "./results.ts"
 import { PREVIOUS, namingIn, sessionTargets as targetsOf } from "./targets.ts"
 import type { Cell, Meta, Results, Target } from "./results.ts"
 
@@ -215,7 +215,7 @@ if (!onlyPrevious && !flag("no-conformance")) {
       ],
       { stdio: "inherit" }
     )
-    conformance[app] = result.status === 0 ? "passed" : "failed"
+    conformance[app] = conformanceOutcome(result.status, app)
   }
 }
 
@@ -302,7 +302,7 @@ if (largeDom) {
       ],
       { stdio: "inherit" }
     )
-    conformance["large-dom"] = result.status === 0 ? "passed" : "failed"
+    conformance["large-dom"] = conformanceOutcome(result.status, "large-dom")
   } else conformance["large-dom"] = "not run"
   // The browser half: the measuring session alone.
   if (!onlyConformance) {

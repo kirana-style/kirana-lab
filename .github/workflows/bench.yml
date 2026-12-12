@@ -22,13 +22,21 @@ on:
       runtime-rounds:
         description: Browser runs per build and throttling rate
         default: "20"
+      parts:
+        description: "Parts to run, comma-separated: bench, scale-curve, previous, conformance. Empty: all four."
+        default: ""
+      from-run:
+        description: "The id of an earlier run of this workflow (the number in its address) whose results stand in for the parts not run here. Empty: only what runs here is published."
+        default: ""
 
 permissions:
   contents: read
 
-# One session at a time: two on one machine would measure each other.
+# One session of a kind at a time. A run of chosen parts (`parts`) does not wait behind a whole
+# session: every job has a runner of its own, and such a run is how a part that failed is measured
+# again while the session's longer parts are still going.
 concurrency:
-  group: bench
+  group: bench-${{ inputs.parts || 'all' }}
   cancel-in-progress: false
 
 # Four jobs side by side, each on its own runner and well inside a job's time limit: the measuring
@@ -37,8 +45,14 @@ concurrency:
 # and gives no number. Each job compares what it measures on its one machine; `publish` joins the
 # files (`src/merge.ts`) and records every machine. A session whose conformance did not pass is
 # still published, as a prerelease.
+#
+# A job's failed part cannot be run again before the whole run ends, and the scale curve takes
+# hours. A run started by hand with `parts` measures only those, and with `from-run` its `publish`
+# takes the others from that earlier run, which must have measured the same Kirana release
+# (`src/merge.ts` refuses another).
 jobs:
   bench:
+    if: ${{ !inputs.parts || contains(inputs.parts, 'bench') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 330
 
@@ -65,6 +79,7 @@ jobs:
           path: bench-out
 
   scale-curve:
+    if: ${{ !inputs.parts || contains(inputs.parts, 'scale-curve') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 300
 
@@ -91,6 +106,7 @@ jobs:
 
   # This release and the one before build the three apps, interleaved, on one machine.
   previous:
+    if: ${{ !inputs.parts || contains(inputs.parts, 'previous') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
 
@@ -118,6 +134,7 @@ jobs:
   # Every implementation's build of the three apps and large-dom, checked element by element
   # against Kirana's (fairness rule 8) while the session measures.
   conformance:
+    if: ${{ !inputs.parts || contains(inputs.parts, 'conformance') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 150
 
@@ -143,13 +160,19 @@ jobs:
 
   # The measures are published whatever the other parts did: without conformance the release is a
   # prerelease, which the site never reads; without the previous release, its section is left out.
+  # A part not run here (`parts`) is taken from `from-run` when one is named.
   publish:
     needs: [bench, scale-curve, previous, conformance]
-    if: ${{ !cancelled() && needs.bench.result == 'success' && needs.scale-curve.result == 'success' }}
+    if: >-
+      ${{ !cancelled()
+      && (needs.bench.result == 'success' || (needs.bench.result == 'skipped' && inputs.from-run))
+      && (needs.scale-curve.result == 'success' || (needs.scale-curve.result == 'skipped' && inputs.from-run)) }}
     runs-on: ubuntu-26.04
     permissions:
       # The release that carries the results.
       contents: write
+      # Another run's results (`from-run`).
+      actions: read
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,11 +186,13 @@ jobs:
           run-install: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.bench.result == 'success'
         with:
           name: bench-${{ github.run_number }}
           path: bench-out
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.scale-curve.result == 'success'
         with:
           name: scale-curve-${{ github.run_number }}
           path: scale-out
@@ -184,8 +209,59 @@ jobs:
           name: conformance-${{ github.run_number }}
           path: conformance-out
 
+      # The parts this run left out, from the run named: its artifacts carry its own run number,
+      # so each is found by its prefix. A part that run does not hold is simply not there; the
+      # session and the scale curve are required below, the other two are left out as before.
+      - name: The session, from the earlier run
+        if: needs.bench.result == 'skipped' && inputs.from-run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-*
+          merge-multiple: true
+          path: bench-out
+          run-id: ${{ inputs.from-run }}
+          github-token: ${{ github.token }}
+
+      - name: The scale curve, from the earlier run
+        if: needs.scale-curve.result == 'skipped' && inputs.from-run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: scale-curve-*
+          merge-multiple: true
+          path: scale-out
+          run-id: ${{ inputs.from-run }}
+          github-token: ${{ github.token }}
+
+      - name: The previous release, from the earlier run
+        if: needs.previous.result == 'skipped' && inputs.from-run
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: previous-*
+          merge-multiple: true
+          path: previous-out
+          run-id: ${{ inputs.from-run }}
+          github-token: ${{ github.token }}
+
+      - name: Conformance, from the earlier run
+        if: needs.conformance.result == 'skipped' && inputs.from-run
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: conformance-*
+          merge-multiple: true
+          path: conformance-out
+          run-id: ${{ inputs.from-run }}
+          github-token: ${{ github.token }}
+
       - name: Join the parts
         run: |
+          for required in bench-out scale-out; do
+            if [ ! -f "$required/results.json" ]; then
+              echo "::error::$required/results.json is missing: the part did not run here and the earlier run does not hold it"
+              exit 1
+            fi
+          done
           parts=(scale-out/results.json)
           for part in previous-out conformance-out; do
             if [ -f "$part/results.json" ]; then parts+=("$part/results.json"); fi

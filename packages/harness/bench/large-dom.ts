@@ -28,14 +28,13 @@
  * The CPU is throttled while a round runs, as in the three-way runs. 25,000 rows, the corpus's
  * largest size, takes minutes to load on a hosted runner, so it runs only when `--sizes` names it.
  */
-import { spawn } from "node:child_process"
-import type { ChildProcess } from "node:child_process"
-import { existsSync, writeFileSync } from "node:fs"
+import { writeFileSync } from "node:fs"
 import path from "node:path"
 
 import { chromium } from "playwright"
 import type { Browser, CDPSession, Page } from "playwright"
 
+import { servePreviews, stopPreviews } from "../src/preview.ts"
 import { VARIANTS } from "../src/targets.ts"
 import type { Naming } from "../src/targets.ts"
 
@@ -113,57 +112,6 @@ export type LargeDomOptions = {
 
 const url = (build: Build, rows: number) =>
   `http://localhost:${BUILDS[build].port}/?rows=${rows}`
-
-function stop(servers: ChildProcess[]) {
-  for (const server of servers) {
-    try {
-      process.kill(-server.pid!, "SIGTERM")
-    } catch {
-      server.kill()
-    }
-  }
-}
-
-async function serve(builds: readonly Build[]): Promise<ChildProcess[]> {
-  const servers: ChildProcess[] = []
-  for (const name of builds) {
-    const build = BUILDS[name]
-    const directory = path.join(repository, build.directory)
-    const { dist = "dist", env } = variantOf(name)
-    if (!existsSync(path.join(directory, dist)))
-      throw new Error(
-        `${name}: no build in ${directory}/${dist}; build it first`
-      )
-    servers.push(
-      spawn(
-        "bunx",
-        ["vite", "preview", "--port", String(build.port), "--strictPort"],
-        {
-          cwd: directory,
-          env: { ...process.env, ...env },
-          stdio: "ignore",
-          detached: true,
-        }
-      )
-    )
-  }
-  for (const build of builds) {
-    const deadline = Date.now() + 60_000
-    while (
-      !(await fetch(url(build, 1)).then(
-        (response) => response.ok,
-        () => false
-      ))
-    ) {
-      if (Date.now() > deadline) {
-        stop(servers)
-        throw new Error(`${build} did not start within a minute`)
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500))
-    }
-  }
-  return servers
-}
 
 /** The renderer's cumulative counters, so a difference is what one interaction cost. */
 async function counters(session: CDPSession) {
@@ -310,7 +258,16 @@ export async function measureLargeDom({
       (build !== "kirana-dense" && build !== "kirana-hashed") ||
       build === naming
   )
-  const servers = start ? await serve(builds) : []
+  const servers = start
+    ? await servePreviews(
+        builds.map((name) => ({
+          ...variantOf(name),
+          name,
+          url: url(name, 1),
+          directory: path.join(repository, BUILDS[name].directory),
+        }))
+      )
+    : []
   const browser = await chromium.launch({
     channel: process.env.KIRANA_CHROME_CHANNEL ?? "chrome",
   })
@@ -355,7 +312,7 @@ export async function measureLargeDom({
     return results
   } finally {
     await browser.close()
-    stop(servers)
+    stopPreviews(servers)
   }
 }
 

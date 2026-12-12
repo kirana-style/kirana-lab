@@ -13,6 +13,7 @@ import path from "node:path"
 import { SIZES, generate } from "../../../scripts/scale-curve.ts"
 import { BUILD_METRICS, measureBuilds } from "../bench/slice.ts"
 import type { BuildMetric } from "../bench/slice.ts"
+import { conformanceOutcome } from "./results.ts"
 import type { Cell, Target } from "./results.ts"
 import { namingIn } from "./targets.ts"
 
@@ -85,7 +86,10 @@ export function measureScaleCurve({
       ],
       { stdio: "inherit" }
     )
-    checked[`scale-curve/${size}`] = result.status === 0 ? "passed" : "failed"
+    checked[`scale-curve/${size}`] = conformanceOutcome(
+      result.status,
+      `scale-curve at ${size} components`
+    )
   }
   return { cells, conformance: checked }
 }

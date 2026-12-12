@@ -28,14 +28,13 @@
  * looking for. Rounds are interleaved across builds so that a machine that warms up or throttles
  * does it to all of them.
  */
-import { spawn } from "node:child_process"
-import type { ChildProcess } from "node:child_process"
-import { existsSync, writeFileSync } from "node:fs"
+import { writeFileSync } from "node:fs"
 import path from "node:path"
 
 import { chromium } from "playwright"
 import type { CDPSession, Page } from "playwright"
 
+import { servePreviews, stopPreviews } from "../src/preview.ts"
 import { VARIANTS } from "../src/targets.ts"
 import type { Naming } from "../src/targets.ts"
 
@@ -136,56 +135,6 @@ function buildsFor(app: string, also: readonly string[], naming?: Naming) {
     },
     ...Object.fromEntries(extra),
   } as Record<string, Build>
-}
-
-function stop(servers: ChildProcess[]) {
-  for (const server of servers) {
-    try {
-      process.kill(-server.pid!, "SIGTERM")
-    } catch {
-      server.kill()
-    }
-  }
-}
-
-async function serve(builds: Record<string, Build>): Promise<ChildProcess[]> {
-  const servers: ChildProcess[] = []
-  for (const [name, build] of Object.entries(builds)) {
-    const dist = build.dist ?? "dist"
-    if (!existsSync(path.join(build.directory, dist))) {
-      throw new Error(
-        `${name}: no build in ${build.directory}/${dist}; build it first`
-      )
-    }
-    servers.push(
-      spawn(
-        "bunx",
-        ["vite", "preview", "--port", new URL(build.url).port, "--strictPort"],
-        {
-          cwd: build.directory,
-          env: { ...process.env, ...build.env },
-          stdio: "ignore",
-          detached: true,
-        }
-      )
-    )
-  }
-  for (const build of Object.values(builds)) {
-    const deadline = Date.now() + 60_000
-    while (
-      !(await fetch(build.url).then(
-        (r) => r.ok,
-        () => false
-      ))
-    ) {
-      if (Date.now() > deadline) {
-        stop(servers)
-        throw new Error(`${build.url} did not start within a minute`)
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500))
-    }
-  }
-  return servers
 }
 
 /** Cumulative renderer counters, so a difference is the work one operation caused. */
@@ -396,7 +345,11 @@ export async function measureRuntime({
   naming,
 }: RuntimeOptions = {}): Promise<RuntimeResults> {
   const builds = buildsFor(app, also, naming)
-  const servers = start ? await serve(builds) : []
+  const servers = start
+    ? await servePreviews(
+        Object.entries(builds).map(([name, build]) => ({ name, ...build }))
+      )
+    : []
   const browser = await chromium.launch({
     channel: process.env.KIRANA_CHROME_CHANNEL ?? "chrome",
   })
@@ -448,7 +401,7 @@ export async function measureRuntime({
     return { app, route, chrome: browser.version(), elements: domSize, samples }
   } finally {
     await browser.close()
-    stop(servers)
+    stopPreviews(servers)
   }
 }
 

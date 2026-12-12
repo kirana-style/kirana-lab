@@ -125,7 +125,8 @@ bun run conformance --app examples --serve --states --paths /dialog,/menubar,/se
 components `scripts/scale-curve.ts` last wrote.
 
 Without `--serve`, start each server yourself, for example `cd apps/blocks && bunx vite preview --port
-3001 --strictPort`, and the same in each baseline checkout.
+3001 --strictPort --bypass-lock`, and the same in each baseline checkout. `--bypass-lock` lets the
+naming build be served from the same folder: Vite refuses a second preview of one project without it.
 
 A full local run takes about 10 s for `web`, 4 minutes for `examples` (64 routes) and 6 minutes for
 `blocks` (124 routes) on a 12-core machine.

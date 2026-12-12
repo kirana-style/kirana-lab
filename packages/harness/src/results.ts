@@ -156,3 +156,22 @@ export function tabulate(cells: readonly Cell[]): {
   }
   return { rows, comparisons }
 }
+
+/**
+ * A conformance run's exit status as its outcome. 1 is a difference it found. Any other failure
+ * is a run it could not make (a build missing, a server that did not start), which says nothing
+ * about the styles: it is recorded as failed, so nothing is published as passed, and named as an
+ * error, so a job that goes on is not read as a verdict.
+ */
+export function conformanceOutcome(
+  status: number | null,
+  what: string,
+  log: (line: string) => void = console.error
+): "passed" | "failed" {
+  if (status === 0) return "passed"
+  if (status !== 1)
+    log(
+      `${process.env.GITHUB_ACTIONS ? "::error::" : ""}conformance could not run for ${what} (${status === null ? "stopped by a signal" : `exit ${status}`}): a build is missing or a server did not start. Recorded as failed.`
+    )
+  return "failed"
+}
