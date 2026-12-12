@@ -32,11 +32,10 @@
  * comparison has no arbiter: both compile the same sources, so any difference is the compiler's;
  * nor has the naming one, whose builds differ only in their class names.
  */
-import { spawn, spawnSync } from "node:child_process"
-import type { ChildProcess } from "node:child_process"
-import { existsSync } from "node:fs"
+import { spawnSync } from "node:child_process"
 import path from "node:path"
 
+import { servePreviews, stopPreviews } from "../src/preview.ts"
 import { VARIANTS } from "../src/targets.ts"
 import type { Naming } from "../src/targets.ts"
 
@@ -143,54 +142,16 @@ const passed = args.filter(
     args[index - 1] !== "--naming"
 )
 
-function stop(servers: ChildProcess[]) {
-  for (const server of servers) {
-    try {
-      process.kill(-server.pid!, "SIGTERM")
-    } catch {
-      server.kill()
-    }
-  }
-}
-
-async function serve(): Promise<ChildProcess[]> {
-  const servers: ChildProcess[] = []
-  for (const [name, build] of Object.entries(builds)) {
-    const dist = build.dist ?? "dist"
-    if (!existsSync(path.join(build.directory, dist))) {
-      console.error(
-        `${name}: no build in ${build.directory}/${dist} — build it first (see conformance/README.md)`
-      )
-      process.exit(2)
-    }
-    const port = new URL(build.url).port
-    servers.push(
-      // Its own process group, so stopping it stops the Vite process `bunx` starts too.
-      spawn("bunx", ["vite", "preview", "--port", port, "--strictPort"], {
-        cwd: build.directory,
-        env: { ...process.env, ...build.env },
-        stdio: "ignore",
-        detached: true,
-      })
+/** A server that does not come up ends the run as a wrong invocation does, with its output. */
+async function serve() {
+  try {
+    return await servePreviews(
+      Object.entries(builds).map(([name, build]) => ({ name, ...build }))
     )
+  } catch (error) {
+    console.error((error as Error).message)
+    process.exit(2)
   }
-  for (const build of Object.values(builds)) {
-    const deadline = Date.now() + 60_000
-    while (
-      !(await fetch(build.url).then(
-        (response) => response.ok,
-        () => false
-      ))
-    ) {
-      if (Date.now() > deadline) {
-        console.error(`${build.url} did not start within a minute`)
-        stop(servers)
-        process.exit(2)
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500))
-    }
-  }
-  return servers
 }
 
 const servers = args.includes("--serve") ? await serve() : []
@@ -245,5 +206,5 @@ for (const [label, actual, expected, arbiter] of [
   // States compare against the StyleX port only.
   if (args.includes("--states")) break
 }
-stop(servers)
+stopPreviews(servers)
 process.exitCode = failed ? 1 : 0

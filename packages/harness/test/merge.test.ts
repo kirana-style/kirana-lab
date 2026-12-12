@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test"
 
 import { merge } from "../src/merge.ts"
 import { renderReport } from "../src/report.ts"
-import { tabulate } from "../src/results.ts"
+import { conformanceOutcome, tabulate } from "../src/results.ts"
 import type { Meta, Results } from "../src/results.ts"
 
 const meta: Meta = {
@@ -192,5 +192,24 @@ describe("merge", () => {
     // Without a runner, both halves ran on one machine: nothing to tell apart.
     const local = { ...curve, meta: { ...curve.meta, runner: undefined } }
     expect(renderReport(merge(session, local))).not.toContain("its own runner")
+  })
+})
+
+describe("conformanceOutcome", () => {
+  it("reads a difference as failed and says nothing more", () => {
+    const lines: string[] = []
+    const log = (line: string) => lines.push(line)
+    expect(conformanceOutcome(0, "web", log)).toBe("passed")
+    expect(conformanceOutcome(1, "web", log)).toBe("failed")
+    expect(lines).toEqual([])
+  })
+
+  it("names a run that could not be made, and still records it as failed", () => {
+    const lines: string[] = []
+    const log = (line: string) => lines.push(line)
+    expect(conformanceOutcome(2, "blocks", log)).toBe("failed")
+    expect(conformanceOutcome(null, "blocks", log)).toBe("failed")
+    expect(lines[0]).toContain("conformance could not run for blocks (exit 2)")
+    expect(lines[1]).toContain("(stopped by a signal)")
   })
 })
