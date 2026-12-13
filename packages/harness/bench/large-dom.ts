@@ -28,6 +28,7 @@
  * The CPU is throttled while a round runs, as in the three-way runs. 25,000 rows, the corpus's
  * largest size, takes minutes to load on a hosted runner, so it runs only when `--sizes` names it.
  */
+import type { ChildProcess } from "node:child_process"
 import { writeFileSync } from "node:fs"
 import path from "node:path"
 
@@ -258,8 +259,12 @@ export async function measureLargeDom({
       (build !== "kirana-dense" && build !== "kirana-hashed") ||
       build === naming
   )
-  const servers = start
-    ? await servePreviews(
+  // Started inside the `try`, so a browser that does not launch still stops the servers.
+  let servers: ChildProcess[] = []
+  let browser: Browser | undefined
+  try {
+    if (start)
+      servers = await servePreviews(
         builds.map((name) => ({
           ...variantOf(name),
           name,
@@ -267,16 +272,14 @@ export async function measureLargeDom({
           directory: path.join(repository, BUILDS[name].directory),
         }))
       )
-    : []
-  const browser = await chromium.launch({
-    channel: process.env.KIRANA_CHROME_CHANNEL ?? "chrome",
-  })
-  const results: LargeDomResults = {
-    chrome: browser.version(),
-    throttle,
-    sizes: {},
-  }
-  try {
+    browser = await chromium.launch({
+      channel: process.env.KIRANA_CHROME_CHANNEL ?? "chrome",
+    })
+    const results: LargeDomResults = {
+      chrome: browser.version(),
+      throttle,
+      sizes: {},
+    }
     for (const rows of sizes) {
       const size: LargeDomSize = {
         elements: {},
@@ -311,7 +314,7 @@ export async function measureLargeDom({
     }
     return results
   } finally {
-    await browser.close()
+    await browser?.close()
     stopPreviews(servers)
   }
 }

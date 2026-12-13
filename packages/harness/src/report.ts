@@ -6,7 +6,14 @@
  */
 import { BUDGETS } from "../bench/editor.ts"
 import { OTHERS, TARGETS } from "./results.ts"
-import type { Comparison, Results, Row, Target, Tier } from "./results.ts"
+import type {
+  Comparison,
+  Missing,
+  Results,
+  Row,
+  Target,
+  Tier,
+} from "./results.ts"
 
 /** Every measure a report shows, in order, with how it reads. Lower is better for all of them. */
 /**
@@ -58,6 +65,9 @@ export const MEASURES: Record<
 /** The editor's measures, against the language server's budgets: each a row with its verdict. */
 function editorTable(results: Results): { lines: string[]; missed: string[] } {
   const rows = results.rows.filter((row) => row.tier === "D")
+  const absent = (results.meta.missing ?? []).filter(
+    (entry) => entry.tier === "D"
+  )
   const missed: string[] = []
   const lines = rows.map((row) => {
     const budget = BUDGETS[row.metric as keyof typeof BUDGETS]
@@ -66,12 +76,15 @@ function editorTable(results: Results): { lines: string[]; missed: string[] } {
       missed.push(
         `- **${MEASURES[row.metric]?.label ?? row.metric}**, in the editor: ${formatValue(row.median, row.unit)}, over its ${formatValue(budget, row.unit)} budget.`
       )
-    return `| ${MEASURES[row.metric]?.label ?? row.metric} | ${cell(row)} | ${budget === undefined ? "–" : `≤ ${formatValue(budget, row.unit)}${over ? " **missed**" : ""}`} |`
+    return `| ${MEASURES[row.metric]?.label ?? row.metric} | ${cell(
+      row,
+      absent.find((entry) => entry.metric === row.metric)
+    )} | ${budget === undefined ? "–" : `≤ ${formatValue(budget, row.unit)}${over ? " **missed**" : ""}`} |`
   })
   const failed = results.meta.editorFailed
   return {
     lines:
-      rows.length === 0
+      rows.length === 0 && absent.length === 0
         ? failed
           ? [
               "## In the editor",
@@ -83,11 +96,19 @@ function editorTable(results: Results): { lines: string[]; missed: string[] } {
         : [
             "## In the editor",
             "",
-            `Kirana's own language server, ${rows[0]!.scenario}, against its budgets; no other tool here has one. Each cell is the median of the sessions.`,
+            `Kirana's own language server${rows[0] ? `, ${rows[0].scenario},` : ""} against its budgets; no other tool here has one. Each cell is the median of the sessions.`,
             "",
             "| Measure | Kirana | Budget |",
             "| --- | --- | --- |",
             ...lines,
+            ...absent
+              .filter(
+                (entry) => !rows.some((row) => row.metric === entry.metric)
+              )
+              .map(
+                (entry) =>
+                  `| ${MEASURES[entry.metric]?.label ?? entry.metric} | missing in every round | – |`
+              ),
             "",
           ],
     missed,
@@ -123,13 +144,46 @@ export function formatValue(value: number, unit: string): string {
   return value.toFixed(0)
 }
 
-/** A cell: the median, and the range when the samples vary. */
-function cell(row: Row | undefined): string {
-  if (!row) return "–"
+/**
+ * A cell: the median, and the range when the samples vary; with how many rounds gave no sample when
+ * some did not (`meta.missing`), and "missing" when none did.
+ */
+function cell(row: Row | undefined, missing?: Missing): string {
+  const absent = missing ? ` · ${missing.rounds.length} missing` : ""
+  if (!row) return missing ? "missing" : "–"
   const value = formatValue(row.median, row.unit)
   return row.min === row.max
-    ? value
-    : `${value} <sub>${formatValue(row.min, row.unit)}–${formatValue(row.max, row.unit)}</sub>`
+    ? `${value}${absent}`
+    : `${value} <sub>${formatValue(row.min, row.unit)}–${formatValue(row.max, row.unit)}</sub>${absent}`
+}
+
+/** `meta.missing` by cell and implementation, for `cell`. */
+function missingIndex(results: Results) {
+  const index = new Map<string, Missing>(
+    (results.meta.missing ?? []).map((entry) => [
+      `${key(entry.corpus, entry.scenario, entry.metric)}|${entry.target}`,
+      entry,
+    ])
+  )
+  return (corpus: string, scenario: string, metric: string, target: Target) =>
+    index.get(`${key(corpus, scenario, metric)}|${target}`)
+}
+
+/** Every round that gave no sample, cell by cell, and why: none is ever written as a number. */
+function missingSection(results: Results): string[] {
+  const missing = results.meta.missing ?? []
+  if (missing.length === 0) return []
+  return [
+    "## Missing samples",
+    "",
+    "Rounds that gave no sample: an interaction that failed, or a run that did not end as one does. They are left out of every median and interval above, never counted as a number.",
+    "",
+    ...missing.map(
+      (entry) =>
+        `- **${MEASURES[entry.metric]?.label ?? entry.metric}**, ${corpusName(entry.corpus)}${entry.scenario === "build" ? "" : `, ${entry.scenario}`}, ${NAMES[entry.target]}: ${entry.rounds.join("; ")}.`
+    ),
+    "",
+  ]
 }
 
 /**
@@ -229,8 +283,15 @@ const key = (corpus: string, scenario: string, metric: string) =>
 function previousSection(results: Results): string[] {
   const { meta } = results
   const previous = meta.previous
-  if (!previous) return []
   const title = ["## Against the previous release", ""]
+  if (!previous)
+    return meta.missingParts?.previous
+      ? [
+          ...title,
+          `Not in this session: ${meta.missingParts.previous}. The other sections stand; this one compares nothing until the previous release is measured again.`,
+          "",
+        ]
+      : []
   if (previous.skipped !== undefined)
     return [
       ...title,
@@ -310,8 +371,13 @@ function table(
       comparison,
     ])
   )
+  const missing = missingIndex(results)
   const metrics = Object.keys(MEASURES).filter((metric) =>
-    rows.has(`${key(corpus, scenario, metric)}|kirana`)
+    shown.some(
+      (target) =>
+        rows.has(`${key(corpus, scenario, metric)}|${target}`) ||
+        missing(corpus, scenario, metric, target)
+    )
   )
   if (metrics.length === 0) return []
   // The other naming's ratio is dense ÷ hashed, so it is in its own section.
@@ -326,7 +392,7 @@ function table(
         rows.get(`${key(corpus, scenario, metric)}|${target}`)
       const versus = (against: string) =>
         comparisons.get(`${key(corpus, scenario, metric)}|${against}`)
-      return `| ${MEASURES[metric]!.label} | ${shown.map((target) => cell(at(target))).join(" | ")} | ${others.map((target) => formatRatio(versus(target))).join(" | ")} |`
+      return `| ${MEASURES[metric]!.label} | ${shown.map((target) => cell(at(target), missing(corpus, scenario, metric, target))).join(" | ")} | ${others.map((target) => formatRatio(versus(target))).join(" | ")} |`
     }),
     "",
   ]
@@ -443,7 +509,11 @@ export function renderReport(results: Results): string {
   ]
   // The implementations this run measured, in their usual order. The previous release has its own
   // section, so the tables compare the tools.
-  const measured = new Set(results.rows.map((row) => row.target))
+  // A target whose every round of a cell went missing was still measured: its cells say missing.
+  const measured = new Set([
+    ...results.rows.map((row) => row.target),
+    ...(meta.missing ?? []).map((entry) => entry.target),
+  ])
   const shown = TARGETS.filter(
     (target) => measured.has(target) && target !== "kirana-previous"
   )
@@ -460,14 +530,35 @@ export function renderReport(results: Results): string {
     .join(", ")
 
   const editor = editorTable(results)
+  const partial = meta.partial
+  const why = meta.conformanceFailures ?? {}
   const lines = [
     `# Kirana ${meta.kirana}, measured against ${against}`,
     "",
+    ...(partial
+      ? [
+          "> [!WARNING]",
+          `> **A partial session.** ${partial.failed ? `It stopped in ${partial.failed.phase}` : "It was stopped, or was still running, before its last phase"}: of ${partial.planned.join(", ")}, ${partial.completed.length === 0 ? "none was finished" : `only ${partial.completed.join(", ")} ${partial.completed.length === 1 ? "was" : "were"} finished`}. ` +
+            'The numbers below are what it measured before that, kept so nothing is lost; a partial file is never published as a session (METHODOLOGY.md, "A session that stops").',
+          ...(partial.failed
+            ? [
+                ">",
+                "> ```text",
+                ...partial.failed.error.split("\n").map((line) => `> ${line}`),
+                "> ```",
+              ]
+            : []),
+          "",
+        ]
+      : []),
     ...(failed.length > 0
       ? [
           `> [!CAUTION]`,
-          `> Conformance has not passed for ${failed.map(([app, state]) => `\`${app}\` (${state})`).join(", ")}. ` +
-            "Those builds are not shown to render the same, so their numbers below are for tracking only and must not be quoted (METHODOLOGY.md, rule 8).",
+          `> Conformance has not passed for ${failed.map(([app, state]) => `\`${app}\` (${state}${why[app] ? `: ${why[app]}` : ""})`).join(", ")}. ` +
+            "Those builds are not shown to render the same, so their numbers below are for tracking only and must not be quoted (METHODOLOGY.md, rule 8)." +
+            (meta.missingParts?.conformance
+              ? ` Conformance is not in this session: ${meta.missingParts.conformance}.`
+              : ""),
           "",
         ]
       : []),
@@ -544,6 +635,7 @@ export function renderReport(results: Results): string {
         ]
       : []),
     ...editor.lines,
+    ...missingSection(results),
     "## Method",
     "",
     `- **Builds** are each app's own \`vite build\`, cold (its \`dist\` and Vite cache removed first), interleaved so a round builds ${list(shown.map((target) => NAMES[target]))} in turn.`,

@@ -13,13 +13,18 @@
  *    (`bench/editor.ts`), Kirana's alone;
  * 6. `results.json` with every raw sample and the comparisons, and `report.md` from it.
  *
+ * The two files are written after every phase (`src/phases.ts`), so a session that fails, or that
+ * its job's time limit stops, keeps what it measured: until the last phase is done the file says it
+ * is partial (`meta.partial`: the phases planned, those done, and the one that failed with its
+ * error), and `src/merge.ts` never publishes such a file as a whole session.
+ *
  *   bun src/run.ts [--rounds 10] [--warmup 1] [--runtime-rounds 20] [--throttle 4,6]
  *                  [--apps web,blocks,examples] [--runtime-app web]
  *                  [--large-dom-sizes 1000,5000] [--large-dom-throttle 4] [--no-large-dom]
  *                  [--scale-curve-sizes 100,1000,10000] [--no-scale-curve | --only-scale-curve]
  *                  [--no-editor] [--no-conformance] [--no-runtime] [--no-naming]
  *                  [--only-previous | --only-conformance]
- *                  [--out <folder>]
+ *                  [--conformance-timeout 90] [--out <folder>]
  *
  * The corpus built with the naming the release does not use by default (`src/targets.ts`):
  * `kirana-hashed` from the release that made dense names the default, `kirana-dense` while they
@@ -40,10 +45,12 @@
  * build of 10,000 components alone takes most of an hour, and one runner would not finish them all
  * in time.
  *
+ * A conformance run that does not finish within `--conformance-timeout` minutes is stopped and
+ * recorded as failed, named as timed out (`src/check-conformance.ts`).
+ *
  * The folder defaults to `results/<kirana version>/<date>` at the repository root.
  */
-import { spawnSync } from "node:child_process"
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync } from "node:fs"
 import path from "node:path"
 
 import { BUILD_METRICS, measureBuilds } from "../bench/slice.ts"
@@ -52,6 +59,12 @@ import { measureLargeDom } from "../bench/large-dom.ts"
 import type { LargeDomSamples } from "../bench/large-dom.ts"
 import { measureRuntime } from "../bench/runtime.ts"
 import type { RuntimeSamples } from "../bench/runtime.ts"
+import {
+  CONFORMANCE_TIMEOUT_MINUTES,
+  checkConformance,
+} from "./check-conformance.ts"
+import { runPhases, writeAtomic } from "./phases.ts"
+import type { Step } from "./phases.ts"
 import { SIZES, measureScaleCurve } from "./scale-curve.ts"
 import { measureEditor } from "../bench/editor.ts"
 import type { EditorSamples } from "../bench/editor.ts"
@@ -63,9 +76,9 @@ import {
   versions,
 } from "./meta.ts"
 import { renderReport } from "./report.ts"
-import { conformanceOutcome, tabulate } from "./results.ts"
+import { missingSamples, tabulate } from "./results.ts"
 import { PREVIOUS, namingIn, sessionTargets as targetsOf } from "./targets.ts"
-import type { Cell, Meta, Results, Target } from "./results.ts"
+import type { Cell, Meta, PartialSession, Results, Target } from "./results.ts"
 
 const args = process.argv.slice(2)
 const option = (name: string, fallback: string) => {
@@ -98,6 +111,9 @@ const scaleCurveSizes = option("scale-curve-sizes", SIZES.join(","))
 const apps = onlyScale ? [] : option("apps", "web,blocks,examples").split(",")
 const runtime = !only && !flag("no-runtime")
 const editor = !only && !flag("no-editor")
+const conformanceTimeout =
+  Number(option("conformance-timeout", String(CONFORMANCE_TIMEOUT_MINUTES))) *
+  60_000
 
 const started = new Date()
 const { kirana, targets } = versions()
@@ -121,7 +137,6 @@ const buildTargets: Target[] = !onlyPrevious
     ? ["kirana", "kirana-previous"]
     : []
 const corpus = onlyPrevious ? "previous" : "three-way"
-const namingFlag = naming ? ["--naming", naming] : []
 const { hardware, runner, run } = machine()
 const out = path.resolve(
   ROOT,
@@ -143,319 +158,363 @@ const roots: Record<Target, string> = {
 
 // 1. Builds.
 const cells: Cell[] = []
-if (apps.length > 0 && buildTargets.length > 0) {
-  // Conformance reads one build of each; the rounds are for the measures.
-  const [buildRounds, buildWarmup] = onlyConformance ? [1, 0] : [rounds, warmup]
-  console.error(
-    `builds: ${apps.join(", ")}, ${buildWarmup} warm-up and ${buildRounds} rounds`
-  )
-  const builds = measureBuilds({
-    labels: buildTargets.map((target) => [target, roots[target]] as const),
-    apps,
-    rounds: buildRounds,
-    warmup: buildWarmup,
-  })
-
-  for (const metric of onlyConformance
-    ? []
-    : (Object.keys(BUILD_METRICS) as BuildMetric[])) {
-    const unit = BUILD_METRICS[metric]
-    const tier = metric === "build" ? "A" : "B"
-    for (const app of apps) {
-      cells.push({
-        tier,
-        corpus: `${corpus}/${app}`,
-        scenario: "build",
-        metric,
-        unit,
-        labels: metric === "build" ? ["cold"] : ["minified"],
-        samples: Object.fromEntries(
-          buildTargets.map((target) => [target, builds[app]![target]![metric]])
-        ) as Record<Target, number[]>,
+const steps: Step[] = []
+if (apps.length > 0 && buildTargets.length > 0)
+  steps.push({
+    phase: "builds",
+    run: () => {
+      // Conformance reads one build of each; the rounds are for the measures.
+      const [buildRounds, buildWarmup] = onlyConformance
+        ? [1, 0]
+        : [rounds, warmup]
+      console.error(
+        `builds: ${apps.join(", ")}, ${buildWarmup} warm-up and ${buildRounds} rounds`
+      )
+      const builds = measureBuilds({
+        labels: buildTargets.map((target) => [target, roots[target]] as const),
+        apps,
+        rounds: buildRounds,
+        warmup: buildWarmup,
       })
-    }
-    // The corpus total: each round's sum over the apps, so it keeps one sample per round.
-    cells.push({
-      tier,
-      corpus: `${corpus}/total`,
-      scenario: "build",
-      metric,
-      unit,
-      labels: metric === "build" ? ["cold"] : ["minified"],
-      samples: Object.fromEntries(
-        buildTargets.map((target) => [
-          target,
-          Array.from({ length: rounds }, (_, round) =>
-            apps.reduce(
-              (sum, app) => sum + builds[app]![target]![metric][round]!,
-              0
-            )
-          ),
-        ])
-      ) as Record<Target, number[]>,
-    })
-  }
-}
+
+      for (const metric of onlyConformance
+        ? []
+        : (Object.keys(BUILD_METRICS) as BuildMetric[])) {
+        const unit = BUILD_METRICS[metric]
+        const tier = metric === "build" ? "A" : "B"
+        for (const app of apps) {
+          cells.push({
+            tier,
+            corpus: `${corpus}/${app}`,
+            scenario: "build",
+            metric,
+            unit,
+            labels: metric === "build" ? ["cold"] : ["minified"],
+            samples: Object.fromEntries(
+              buildTargets.map((target) => [
+                target,
+                builds[app]![target]![metric],
+              ])
+            ) as Record<Target, number[]>,
+          })
+        }
+        // The corpus total: each round's sum over the apps, so it keeps one sample per round.
+        cells.push({
+          tier,
+          corpus: `${corpus}/total`,
+          scenario: "build",
+          metric,
+          unit,
+          labels: metric === "build" ? ["cold"] : ["minified"],
+          samples: Object.fromEntries(
+            buildTargets.map((target) => [
+              target,
+              Array.from({ length: rounds }, (_, round) =>
+                apps.reduce(
+                  (sum, app) => sum + builds[app]![target]![metric][round]!,
+                  0
+                )
+              ),
+            ])
+          ) as Record<Target, number[]>,
+        })
+      }
+    },
+  })
 
 // 2. Conformance on the builds just made.
 const conformance: Meta["conformance"] = Object.fromEntries(
   (onlyPrevious ? [] : apps).map((app) => [app, "not run" as const])
 )
-if (!onlyPrevious && !flag("no-conformance")) {
-  for (const app of apps) {
-    console.error(`conformance: ${app}`)
-    const result = spawnSync(
-      process.execPath,
-      [
-        path.join(import.meta.dirname, "../conformance/run.ts"),
-        "--app",
-        app,
-        "--serve",
-        ...namingFlag,
-      ],
-      { stdio: "inherit" }
-    )
-    conformance[app] = conformanceOutcome(result.status, app)
-  }
+/** Why a conformance run recorded as failed gave no verdict (`meta.conformanceFailures`). */
+const conformanceFailures: Record<string, string> = {}
+const check = (app: string, what = app) => {
+  const checked = checkConformance(app, {
+    what,
+    naming,
+    timeout: conformanceTimeout,
+  })
+  if (checked.failure) conformanceFailures[what] = checked.failure
+  return checked.outcome
 }
+if (!onlyPrevious && !flag("no-conformance") && apps.length > 0)
+  steps.push({
+    phase: "conformance",
+    run: () => {
+      for (const app of apps) {
+        console.error(`conformance: ${app}`)
+        conformance[app] = check(app)
+      }
+    },
+  })
 
 // 3. The browser.
 let chrome: string | undefined
-if (runtime) {
-  console.error(
-    `runtime: ${runtimeApp}, ${runtimeRounds} runs at ${throttles.join("×, ")}×`
-  )
-  const browser = await measureRuntime({
-    app: runtimeApp,
-    rounds: runtimeRounds,
-    throttles,
-    serve: true,
-    naming,
-  })
-  chrome = browser.chrome
-  const units: Record<keyof RuntimeSamples, string> = {
-    scheme: "ms",
-    schemeRecalcs: "count",
-    hover: "ms",
-    hoverRecalcs: "count",
-    layout: "ms",
-    framesP95: "ms",
-  }
-  for (const rate of throttles) {
-    for (const metric of Object.keys(units) as (keyof RuntimeSamples)[]) {
-      cells.push({
-        tier: "C",
-        corpus: `three-way/${runtimeApp}`,
-        scenario: `CPU throttled ${rate}×, about ${browser.elements.kirana} elements`,
-        metric,
-        unit: units[metric],
-        labels: [`throttle-${rate}`],
-        samples: Object.fromEntries(
-          sessionTargets.map((target) => [
-            target,
-            browser.samples[rate]![target]![metric],
-          ])
-        ) as Record<Target, number[]>,
+if (runtime)
+  steps.push({
+    phase: "runtime",
+    run: async () => {
+      console.error(
+        `runtime: ${runtimeApp}, ${runtimeRounds} runs at ${throttles.join("×, ")}×`
+      )
+      const browser = await measureRuntime({
+        app: runtimeApp,
+        rounds: runtimeRounds,
+        throttles,
+        serve: true,
+        naming,
       })
-    }
-  }
-}
+      chrome = browser.chrome
+      const units: Record<keyof RuntimeSamples, string> = {
+        scheme: "ms",
+        schemeRecalcs: "count",
+        hover: "ms",
+        hoverRecalcs: "count",
+        layout: "ms",
+        framesP95: "ms",
+      }
+      for (const rate of throttles) {
+        for (const metric of Object.keys(units) as (keyof RuntimeSamples)[]) {
+          cells.push({
+            tier: "C",
+            corpus: `three-way/${runtimeApp}`,
+            scenario: `CPU throttled ${rate}×, about ${browser.elements.kirana} elements`,
+            metric,
+            unit: units[metric],
+            labels: [`throttle-${rate}`],
+            samples: Object.fromEntries(
+              sessionTargets.map((target) => [
+                target,
+                browser.samples[rate]![target]![metric],
+              ])
+            ) as Record<Target, number[]>,
+            missing: Object.fromEntries(
+              sessionTargets.map((target) => [
+                target,
+                browser.missing[rate]?.[target]?.[metric] ?? [],
+              ])
+            ),
+          })
+        }
+      }
+    },
+  })
 
 // 4. The large-dom corpus, after the three-way runs so it never shares a round with them.
-if (largeDom) {
-  // One build for the app's sizes: its build time is not part of this corpus.
-  const built = measureBuilds({
-    labels: sessionTargets.map((target) => [target, roots[target]] as const),
-    apps: ["large-dom"],
-    rounds: 1,
-    warmup: 0,
-  })
-  for (const metric of onlyConformance
-    ? []
-    : (Object.keys(BUILD_METRICS) as BuildMetric[])) {
-    if (metric === "build") continue
-    cells.push({
-      tier: "B",
-      corpus: "large-dom",
-      scenario: "build",
-      metric,
-      unit: BUILD_METRICS[metric],
-      labels: ["minified"],
-      samples: Object.fromEntries(
-        sessionTargets.map((target) => [
-          target,
-          built["large-dom"]![target]![metric],
-        ])
-      ) as Record<Target, number[]>,
-    })
-  }
-  if (!flag("no-conformance")) {
-    console.error("conformance: large-dom")
-    const result = spawnSync(
-      process.execPath,
-      [
-        path.join(import.meta.dirname, "../conformance/run.ts"),
-        "--app",
-        "large-dom",
-        "--serve",
-        ...namingFlag,
-      ],
-      { stdio: "inherit" }
-    )
-    conformance["large-dom"] = conformanceOutcome(result.status, "large-dom")
-  } else conformance["large-dom"] = "not run"
-  // The browser half: the measuring session alone.
-  if (!onlyConformance) {
-    console.error(
-      `large-dom: ${largeDomSizes.join(", ")} rows, ${runtimeRounds} rounds at ${largeDomThrottle}×`
-    )
-    const measured = await measureLargeDom({
-      sizes: largeDomSizes,
-      rounds: runtimeRounds,
-      throttle: largeDomThrottle,
-      serve: true,
-      naming,
-    })
-    chrome ??= measured.chrome
-    const units: Record<keyof LargeDomSamples, string> = {
-      filter: "ms",
-      filterRecalc: "ms",
-      filterLayout: "ms",
-      restore: "ms",
-      restoreRecalc: "ms",
-      restoreLayout: "ms",
-      scrollP95: "ms",
-      scrollRecalc: "ms",
-      hoverRecalc: "ms",
-      heap: "bytes",
-    }
-    for (const rows of largeDomSizes) {
-      const size = measured.sizes[rows]!
-      for (const metric of ["html", "classBytes"] as const)
+if (largeDom)
+  steps.push({
+    phase: "large-dom",
+    run: async () => {
+      // One build for the app's sizes: its build time is not part of this corpus.
+      const built = measureBuilds({
+        labels: sessionTargets.map(
+          (target) => [target, roots[target]] as const
+        ),
+        apps: ["large-dom"],
+        rounds: 1,
+        warmup: 0,
+      })
+      for (const metric of onlyConformance
+        ? []
+        : (Object.keys(BUILD_METRICS) as BuildMetric[])) {
+        if (metric === "build") continue
         cells.push({
           tier: "B",
-          corpus: `large-dom/${rows}`,
+          corpus: "large-dom",
           scenario: "build",
           metric,
-          unit: "bytes",
-          labels: ["rendered"],
-          samples: Object.fromEntries(
-            sessionTargets.map((target) => [target, [size[metric][target]!]])
-          ) as Record<Target, number[]>,
-        })
-      for (const metric of Object.keys(units) as (keyof LargeDomSamples)[])
-        cells.push({
-          tier: "C",
-          corpus: `large-dom/${rows}`,
-          scenario: `CPU throttled ${largeDomThrottle}×, about ${size.elements.kirana} elements`,
-          metric,
-          unit: units[metric],
-          labels: [`throttle-${largeDomThrottle}`],
+          unit: BUILD_METRICS[metric],
+          labels: ["minified"],
           samples: Object.fromEntries(
             sessionTargets.map((target) => [
               target,
-              size.samples[target]![metric],
+              built["large-dom"]![target]![metric],
             ])
           ) as Record<Target, number[]>,
         })
-    }
-  }
-}
+      }
+      if (!flag("no-conformance")) {
+        console.error("conformance: large-dom")
+        conformance["large-dom"] = check("large-dom")
+      } else conformance["large-dom"] = "not run"
+      // The browser half: the measuring session alone.
+      if (onlyConformance) return
+      console.error(
+        `large-dom: ${largeDomSizes.join(", ")} rows, ${runtimeRounds} rounds at ${largeDomThrottle}×`
+      )
+      const measured = await measureLargeDom({
+        sizes: largeDomSizes,
+        rounds: runtimeRounds,
+        throttle: largeDomThrottle,
+        serve: true,
+        naming,
+      })
+      chrome ??= measured.chrome
+      const units: Record<keyof LargeDomSamples, string> = {
+        filter: "ms",
+        filterRecalc: "ms",
+        filterLayout: "ms",
+        restore: "ms",
+        restoreRecalc: "ms",
+        restoreLayout: "ms",
+        scrollP95: "ms",
+        scrollRecalc: "ms",
+        hoverRecalc: "ms",
+        heap: "bytes",
+      }
+      for (const rows of largeDomSizes) {
+        const size = measured.sizes[rows]!
+        for (const metric of ["html", "classBytes"] as const)
+          cells.push({
+            tier: "B",
+            corpus: `large-dom/${rows}`,
+            scenario: "build",
+            metric,
+            unit: "bytes",
+            labels: ["rendered"],
+            samples: Object.fromEntries(
+              sessionTargets.map((target) => [target, [size[metric][target]!]])
+            ) as Record<Target, number[]>,
+          })
+        for (const metric of Object.keys(units) as (keyof LargeDomSamples)[])
+          cells.push({
+            tier: "C",
+            corpus: `large-dom/${rows}`,
+            scenario: `CPU throttled ${largeDomThrottle}×, about ${size.elements.kirana} elements`,
+            metric,
+            unit: units[metric],
+            labels: [`throttle-${largeDomThrottle}`],
+            samples: Object.fromEntries(
+              sessionTargets.map((target) => [
+                target,
+                size.samples[target]![metric],
+              ])
+            ) as Record<Target, number[]>,
+          })
+      }
+    },
+  })
 
 // 5. The scale curve.
-if (scaleCurve) {
-  const curve = measureScaleCurve({
-    roots,
-    targets: sessionTargets,
-    sizes: scaleCurveSizes,
-    rounds,
-    warmup,
-    conformance: !flag("no-conformance"),
+if (scaleCurve)
+  steps.push({
+    phase: "scale-curve",
+    run: () => {
+      const curve = measureScaleCurve({
+        roots,
+        targets: sessionTargets,
+        sizes: scaleCurveSizes,
+        rounds,
+        warmup,
+        conformance: !flag("no-conformance"),
+        conformanceTimeout,
+      })
+      cells.push(...curve.cells)
+      Object.assign(conformance, curve.conformance)
+      Object.assign(conformanceFailures, curve.failures)
+    },
   })
-  cells.push(...curve.cells)
-  Object.assign(conformance, curve.conformance)
-}
 
 // 5b. The editor: Kirana's language server and check, against their budgets.
-let editorScenario = ""
 /** Why the editor was not measured: a language server that stopped answering. */
 let editorFailed: string | undefined
-if (editor) console.error(`editor: ${warmup} warm-up and ${rounds} sessions`)
-const measuredEditor = editor
-  ? await measureEditor({ rounds, warmup }).catch((error: Error) => {
-      editorFailed = error.message
-      console.error(`editor: not measured, ${editorFailed}`)
-      return undefined
-    })
-  : undefined
-if (measuredEditor) {
-  const measured = measuredEditor
-  editorScenario = `the three apps, ${measured.files} files open, ${measured.hovers} hovers and ${measured.edits} edits a session`
-  const units: Record<keyof EditorSamples, string> = {
-    indexing: "ms",
-    hoverP50: "ms",
-    hoverP95: "ms",
-    diagnosticsP50: "ms",
-    diagnosticsP95: "ms",
-    memoryIndexed: "bytes",
-    memoryEnd: "bytes",
-    check: "ms",
+let measuredEditor = false
+if (editor)
+  steps.push({
+    phase: "editor",
+    run: async () => {
+      console.error(`editor: ${warmup} warm-up and ${rounds} sessions`)
+      const measured = await measureEditor({ rounds, warmup }).catch(
+        (error: Error) => {
+          editorFailed = error.message
+          console.error(`editor: not measured, ${editorFailed}`)
+          return undefined
+        }
+      )
+      if (!measured) return
+      measuredEditor = true
+      const editorScenario = `the three apps, ${measured.files} files open, ${measured.hovers} hovers and ${measured.edits} edits a session`
+      const units: Record<keyof EditorSamples, string> = {
+        indexing: "ms",
+        hoverP50: "ms",
+        hoverP95: "ms",
+        diagnosticsP50: "ms",
+        diagnosticsP95: "ms",
+        memoryIndexed: "bytes",
+        memoryEnd: "bytes",
+        check: "ms",
+      }
+      for (const metric of Object.keys(units) as (keyof EditorSamples)[])
+        cells.push({
+          tier: "D",
+          corpus: "editor",
+          scenario: editorScenario,
+          metric,
+          unit: units[metric],
+          labels: [],
+          samples: { kirana: measured.samples[metric] },
+          missing: { kirana: measured.missing[metric] ?? [] },
+        })
+    },
+  })
+
+// 6. The files, after every phase: partial until the last is done.
+const corpusAt = corpusCommit()
+function save(partial: PartialSession | undefined) {
+  const missing = missingSamples(cells)
+  const results: Results = {
+    meta: {
+      date: started.toISOString(),
+      corpusCommit: corpusAt,
+      kirana,
+      targets,
+      hardware,
+      runtime: {
+        node: process.versions.node,
+        bun: process.versions.bun ?? "unknown",
+        ...(chrome ? { chrome } : {}),
+      },
+      ...(runner ? { runner } : {}),
+      ...(run ? { run } : {}),
+      rounds: {
+        build: rounds,
+        runtime: runtime ? runtimeRounds : 0,
+        warmup,
+        ...(largeDom ? { largeDom: runtimeRounds } : {}),
+        ...(scaleCurve ? { scaleCurve: rounds } : {}),
+        ...(measuredEditor ? { editor: rounds } : {}),
+      },
+      conformance,
+      ...(Object.keys(conformanceFailures).length > 0
+        ? { conformanceFailures }
+        : {}),
+      ...(previous ? { previous } : {}),
+      ...(editorFailed ? { editorFailed } : {}),
+      ...(missing.length > 0 ? { missing } : {}),
+      ...(onlyScale
+        ? { part: "scaleCurve" as const }
+        : onlyPrevious
+          ? { part: "previous" as const }
+          : onlyConformance
+            ? { part: "conformance" as const }
+            : {}),
+      ...(partial ? { partial } : {}),
+    },
+    ...tabulate(cells),
   }
-  for (const metric of Object.keys(units) as (keyof EditorSamples)[])
-    cells.push({
-      tier: "D",
-      corpus: "editor",
-      scenario: editorScenario,
-      metric,
-      unit: units[metric],
-      labels: [],
-      samples: { kirana: measured.samples[metric] },
-    })
+  const report = renderReport(results)
+  mkdirSync(out, { recursive: true })
+  writeAtomic(
+    path.join(out, "results.json"),
+    `${JSON.stringify(results, null, 2)}\n`
+  )
+  writeAtomic(path.join(out, "report.md"), report)
+  // The job's summary once, at the end: the whole report, or the partial one of a failed session.
+  if (process.env.GITHUB_STEP_SUMMARY && (!partial || partial.failed))
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, report)
+  console.error(
+    `written: ${path.relative(ROOT, out)}/results.json and report.md${partial ? `, partial: ${partial.completed.length} of ${partial.planned.length} phases done` : ""}`
+  )
 }
 
-// 6. The files.
-const results: Results = {
-  meta: {
-    date: started.toISOString(),
-    corpusCommit: corpusCommit(),
-    kirana,
-    targets,
-    hardware,
-    runtime: {
-      node: process.versions.node,
-      bun: process.versions.bun ?? "unknown",
-      ...(chrome ? { chrome } : {}),
-    },
-    ...(runner ? { runner } : {}),
-    ...(run ? { run } : {}),
-    rounds: {
-      build: rounds,
-      runtime: runtime ? runtimeRounds : 0,
-      warmup,
-      ...(largeDom ? { largeDom: runtimeRounds } : {}),
-      ...(scaleCurve ? { scaleCurve: rounds } : {}),
-      ...(measuredEditor ? { editor: rounds } : {}),
-    },
-    conformance,
-    ...(previous ? { previous } : {}),
-    ...(editorFailed ? { editorFailed } : {}),
-    ...(onlyScale
-      ? { part: "scaleCurve" as const }
-      : onlyPrevious
-        ? { part: "previous" as const }
-        : onlyConformance
-          ? { part: "conformance" as const }
-          : {}),
-  },
-  ...tabulate(cells),
-}
-const report = renderReport(results)
-mkdirSync(out, { recursive: true })
-writeFileSync(
-  path.join(out, "results.json"),
-  `${JSON.stringify(results, null, 2)}\n`
-)
-writeFileSync(path.join(out, "report.md"), report)
-if (process.env.GITHUB_STEP_SUMMARY)
-  appendFileSync(process.env.GITHUB_STEP_SUMMARY, report)
-console.error(`written: ${path.relative(ROOT, out)}/results.json and report.md`)
+await runPhases(steps, save)

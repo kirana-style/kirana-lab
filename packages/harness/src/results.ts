@@ -78,13 +78,65 @@ export type Meta = {
   previous?: Previous
   /** Conformance per app, run before the numbers are trusted (fairness rule 8). */
   conformance: Record<string, "passed" | "failed" | "not run">
+  /**
+   * Why a conformance run recorded as failed gave no verdict, by the key of `conformance`: it did
+   * not finish within its time limit, or it could not run at all (`conformanceFailure`). A run
+   * that found a difference has no entry here.
+   */
+  conformanceFailures?: Record<string, string>
   /** Why the editor (tier D) was not measured: its language server stopped answering. */
   editorFailed?: string
+  /**
+   * Rounds that gave no sample, by cell and implementation (`missingSamples`): an interaction that
+   * failed is recorded here, never as a number. Absent when every round gave its sample.
+   */
+  missing?: Missing[]
+  /**
+   * Parts of a CI session that are not in this file, and why (`src/merge.ts`): the previous
+   * release's builds or conformance, when their job failed or did not run.
+   */
+  missingParts?: Partial<Record<"previous" | "conformance", string>>
+  /**
+   * Present only on a file written before its session ended (`src/phases.ts`): the phases it
+   * planned, those whose numbers are in the file, and the one that failed, with its error. A file
+   * with this field is not a whole session: `src/merge.ts` refuses it as the session or the scale
+   * curve, and leaves it out as the previous release or conformance, saying so.
+   */
+  partial?: PartialSession
   /**
    * Which part of a CI session the file is, when a job of its own measured it (`src/merge.ts`):
    * the scale curve, the previous release, or conformance; absent for the measuring session.
    */
   part?: "scaleCurve" | "previous" | "conformance"
+}
+
+/** The steps of a session, in the order `run.ts` runs them. */
+export const PHASES = [
+  "builds",
+  "conformance",
+  "runtime",
+  "large-dom",
+  "scale-curve",
+  "editor",
+] as const
+export type Phase = (typeof PHASES)[number]
+
+export type PartialSession = {
+  planned: Phase[]
+  completed: Phase[]
+  /** The phase that threw and its error; absent while the session is still running. */
+  failed?: { phase: Phase; error: string }
+}
+
+/** The rounds of one implementation's cell that gave no sample, each with its reason. */
+export type Missing = {
+  tier: Tier
+  corpus: string
+  scenario: string
+  metric: string
+  target: Target
+  /** One line per round left out, "round 3: …". */
+  rounds: string[]
 }
 
 /** One cell: an implementation's samples of one metric, in one scenario, on one corpus. */
@@ -116,9 +168,30 @@ export type Comparison = Ratio & {
 
 export type Results = { meta: Meta; rows: Row[]; comparisons: Comparison[] }
 
-/** A target without samples, or absent, was not measured: it gets no row and no comparison. */
+/**
+ * A target without samples, or absent, was not measured: it gets no row and no comparison.
+ * `missing` holds the rounds that gave no sample, with why: they are left out of `samples`, never
+ * written as a number.
+ */
 export type Cell = Omit<Row, keyof Summary | "samples" | "target"> & {
   samples: Partial<Record<Target, number[]>>
+  missing?: Partial<Record<Target, string[]>>
+}
+
+/** Every implementation's rounds that gave no sample, cell by cell, for `meta.missing`. */
+export function missingSamples(cells: readonly Cell[]): Missing[] {
+  return cells.flatMap(({ tier, corpus, scenario, metric, missing = {} }) =>
+    TARGETS.filter((target) => (missing[target] ?? []).length > 0).map(
+      (target) => ({
+        tier,
+        corpus,
+        scenario,
+        metric,
+        target,
+        rounds: missing[target]!,
+      })
+    )
+  )
 }
 
 /** Rows and comparisons from measured cells, every target's samples side by side. */
@@ -128,7 +201,7 @@ export function tabulate(cells: readonly Cell[]): {
 } {
   const rows: Row[] = []
   const comparisons: Comparison[] = []
-  for (const { samples, ...cell } of cells) {
+  for (const { samples, missing: _missing, ...cell } of cells) {
     for (const target of TARGETS) {
       const list = samples[target] ?? []
       if (list.length === 0) continue
@@ -174,4 +247,28 @@ export function conformanceOutcome(
       `${process.env.GITHUB_ACTIONS ? "::error::" : ""}conformance could not run for ${what} (${status === null ? "stopped by a signal" : `exit ${status}`}): a build is missing or a server did not start. Recorded as failed.`
     )
   return "failed"
+}
+
+/**
+ * Why a conformance run gave no verdict, for `meta.conformanceFailures`: `undefined` when it
+ * passed or found a difference (exit 0 or 1).
+ */
+export function conformanceFailure({
+  status,
+  signal,
+  timedOut,
+  limit,
+}: {
+  status: number | null
+  signal?: string | null
+  timedOut?: boolean
+  /** The time limit, in milliseconds. */
+  limit?: number
+}): string | undefined {
+  if (timedOut) {
+    const ms = limit ?? 0
+    return `timed out: it did not finish within ${ms >= 60_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 1000)} s`}`
+  }
+  if (status === 0 || status === 1) return undefined
+  return `could not run (${status === null ? `stopped by ${signal ?? "a signal"}` : `exit ${status}`})`
 }

@@ -72,11 +72,16 @@ jobs:
           RUNTIME_ROUNDS: ${{ inputs.runtime-rounds || '20' }}
         run: bun packages/harness/src/run.ts --rounds "$ROUNDS" --runtime-rounds "$RUNTIME_ROUNDS" --no-scale-curve --no-conformance --out bench-out
 
+      # Also when the job failed or ran out of time: run.ts writes its files after every phase, so a
+      # session that stopped keeps what it measured, in a file marked partial that publish never
+      # takes as whole (`src/merge.ts`). A job run again replaces what its failed attempt kept.
       - name: Keep the results
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-${{ github.run_number }}
           path: bench-out
+          overwrite: true
 
   scale-curve:
     if: ${{ !inputs.parts || contains(inputs.parts, 'scale-curve') }}
@@ -98,11 +103,16 @@ jobs:
           ROUNDS: ${{ inputs.rounds || '10' }}
         run: bun packages/harness/src/run.ts --rounds "$ROUNDS" --only-scale-curve --out scale-out
 
+      # Also when the job failed or ran out of time: run.ts writes its files after every phase, so a
+      # session that stopped keeps what it measured, in a file marked partial that publish never
+      # takes as whole (`src/merge.ts`). A job run again replaces what its failed attempt kept.
       - name: Keep the results
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scale-curve-${{ github.run_number }}
           path: scale-out
+          overwrite: true
 
   # This release and the one before build the three apps, interleaved, on one machine.
   previous:
@@ -125,11 +135,16 @@ jobs:
           ROUNDS: ${{ inputs.rounds || '10' }}
         run: bun packages/harness/src/run.ts --rounds "$ROUNDS" --only-previous --out previous-out
 
+      # Also when the job failed or ran out of time: run.ts writes its files after every phase, so a
+      # session that stopped keeps what it measured, in a file marked partial that publish never
+      # takes as whole (`src/merge.ts`). A job run again replaces what its failed attempt kept.
       - name: Keep the results
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: previous-${{ github.run_number }}
           path: previous-out
+          overwrite: true
 
   # Every implementation's build of the three apps and large-dom, checked element by element
   # against Kirana's (fairness rule 8) while the session measures.
@@ -152,15 +167,21 @@ jobs:
           KIRANA_CHROME_CHANNEL: chrome
         run: bun packages/harness/src/run.ts --only-conformance --out conformance-out
 
+      # Also when the job failed or ran out of time: run.ts writes its files after every phase, so a
+      # session that stopped keeps what it measured, in a file marked partial that publish never
+      # takes as whole (`src/merge.ts`). A job run again replaces what its failed attempt kept.
       - name: Keep the results
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: conformance-${{ github.run_number }}
           path: conformance-out
+          overwrite: true
 
   # The measures are published whatever the other parts did: without conformance the release is a
-  # prerelease, which the site never reads; without the previous release, its section is left out.
-  # A part not run here (`parts`) is taken from `from-run` when one is named.
+  # prerelease, which the site never reads; without the previous release, its section says why it is
+  # missing. A part not run here (`parts`) is taken from `from-run` when one is named. A failed job's
+  # partial results are never downloaded here, and from an earlier run `merge.ts` refuses them.
   publish:
     needs: [bench, scale-curve, previous, conformance]
     if: >-
@@ -254,7 +275,14 @@ jobs:
           run-id: ${{ inputs.from-run }}
           github-token: ${{ github.token }}
 
+      # A part that is not here is named with why, so its section says so instead of vanishing. A
+      # partial file (its job stopped) is refused as the session or the curve, and left out, with
+      # the reason, as the previous release or conformance (`src/merge.ts`).
       - name: Join the parts
+        env:
+          PREVIOUS_RESULT: ${{ needs.previous.result }}
+          CONFORMANCE_RESULT: ${{ needs.conformance.result }}
+          FROM_RUN: ${{ inputs.from-run }}
         run: |
           for required in bench-out scale-out; do
             if [ ! -f "$required/results.json" ]; then
@@ -263,10 +291,24 @@ jobs:
             fi
           done
           parts=(scale-out/results.json)
-          for part in previous-out conformance-out; do
-            if [ -f "$part/results.json" ]; then parts+=("$part/results.json"); fi
+          missing=()
+          for part in previous conformance; do
+            if [ -f "$part-out/results.json" ]; then
+              parts+=("$part-out/results.json")
+              continue
+            fi
+            result="${part^^}_RESULT"
+            result="${!result}"
+            if [ "$result" != "skipped" ]; then
+              why="its job ended in $result"
+            elif [ -n "$FROM_RUN" ]; then
+              why="it did not run here, and run $FROM_RUN does not hold it"
+            else
+              why="it was not chosen for this run"
+            fi
+            missing+=(--missing "$part=$why")
           done
-          bun packages/harness/src/merge.ts bench-out/results.json "${parts[@]}" --out results-out
+          bun packages/harness/src/merge.ts bench-out/results.json "${parts[@]}" "${missing[@]}" --out results-out
 
       - name: Keep the results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

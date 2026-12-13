@@ -171,7 +171,8 @@ too, beside this one in the same rounds, on one machine.
    Conformance needs one build of each implementation and gives no number, so CI runs it as a job
    of its own beside the measuring session, on the same commit and release (`run.ts
    --only-conformance`): the builds are the same output, and the measures are taken whatever it
-   finds. A session it did not pass is published as a prerelease, which the site never reads.
+   finds. A session it did not pass is published as a prerelease, which the site never reads. A run
+   that timed out or could not run is recorded as failed, with why (`meta.conformanceFailures`).
 9. **Only shared applications.** An app that exists for one implementation and not the others is
    not measured.
 
@@ -191,6 +192,32 @@ too, beside this one in the same rounds, on one machine.
   can have a median of 0, or an interval a 0 leaves unbounded. Such a cell states no ratio: its
   medians are shown, and the comparison is left out rather than written as infinity.
 - **Outliers.** Never removed silently: an exclusion is listed with its reason.
+- **Missing samples.** A round whose interaction failed gives no sample, never a 0 or the time of
+  something that did not happen. A hover that fails leaves that run's hover time, hover
+  recalculations and layout (which spans the hovers) out; a `kirana-style check` that ends other
+  than as a check does (exit 0, or 1 for errors reported) is not timed. Each such round is listed
+  in `meta.missing` with why, every cell it belongs to says how many are missing, and the report
+  lists them under "Missing samples". The medians and intervals are those of the rounds that gave
+  a sample.
+
+## A session that stops
+
+A session writes `results.json` and `report.md` after every phase (builds, conformance, the
+browser, large-dom, the scale curve, the editor), each file replaced whole. Until its last phase is
+done the file carries `meta.partial`: the phases planned, those finished, and the one that failed,
+with its error. So a session that fails, or that its job's time limit stops, keeps what it measured
+before, and CI keeps that file even when the job fails.
+
+A partial file is never published as a session. `src/merge.ts` refuses a partial session or scale
+curve, since a release is not published without them; a partial previous release or conformance is
+left out like a part that did not run. A part that is missing for any reason is named in
+`meta.missingParts` with why, and its section of the report says so rather than disappearing:
+without conformance the session is a prerelease (rule 8), and without the previous release its
+section says it was not measured and why.
+
+A conformance run that does not finish within its time limit (90 minutes, longer than a whole
+conformance job takes) is stopped with the servers it started, and recorded as failed, named as
+timed out in `meta.conformanceFailures`, as a run that could not be made is.
 
 ## The machine
 

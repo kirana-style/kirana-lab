@@ -77,10 +77,16 @@ export async function servePreviews(
     command = previewCommand,
     deadline = 60_000,
     pause = 500,
+    started: onStart,
   }: {
     command?: (port: string) => [string, string[]]
     deadline?: number
     pause?: number
+    /**
+     * Called with each server as it starts, before any answers: a caller stopped while it waits
+     * (`conformance/run.ts` on SIGTERM) can stop them too.
+     */
+    started?: (server: ChildProcess) => void
   } = {}
 ): Promise<ChildProcess[]> {
   for (const { name, directory, dist = "dist" } of previews)
@@ -101,6 +107,7 @@ export async function servePreviews(
       detached: true,
     })
     closeSync(file)
+    onStart?.(server)
     const state: { ended?: string } = {}
     server.on("error", (error) => (state.ended = error.message))
     server.on(

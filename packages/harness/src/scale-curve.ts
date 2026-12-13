@@ -7,13 +7,10 @@
  * It reports a curve: every metric at every size, so the cost of a component is read from how a
  * measure grows, never from one point.
  */
-import { spawnSync } from "node:child_process"
-import path from "node:path"
-
 import { SIZES, generate } from "../../../scripts/scale-curve.ts"
 import { BUILD_METRICS, measureBuilds } from "../bench/slice.ts"
 import type { BuildMetric } from "../bench/slice.ts"
-import { conformanceOutcome } from "./results.ts"
+import { checkConformance } from "./check-conformance.ts"
 import type { Cell, Target } from "./results.ts"
 import { namingIn } from "./targets.ts"
 
@@ -25,6 +22,8 @@ export type ScaleCurve = {
   cells: Cell[]
   /** Conformance at each size, keyed `scale-curve/<size>`. */
   conformance: Record<string, Outcome>
+  /** Why a size's conformance gave no verdict, by the same key (`meta.conformanceFailures`). */
+  failures: Record<string, string>
 }
 
 export function measureScaleCurve({
@@ -34,6 +33,7 @@ export function measureScaleCurve({
   rounds,
   warmup,
   conformance = true,
+  conformanceTimeout,
 }: {
   roots: Partial<Record<Target, string>>
   /** The targets to build, in the order a round builds them. */
@@ -42,9 +42,12 @@ export function measureScaleCurve({
   rounds: number
   warmup: number
   conformance?: boolean
+  /** Milliseconds a size's conformance run may take (`src/check-conformance.ts`). */
+  conformanceTimeout?: number
 }): ScaleCurve {
   const cells: Cell[] = []
   const checked: Record<string, Outcome> = {}
+  const failures: Record<string, string> = {}
   for (const size of [...sizes].sort((a, b) => a - b)) {
     generate(size)
     console.error(`scale-curve: ${size} components`)
@@ -75,21 +78,13 @@ export function measureScaleCurve({
       continue
     }
     console.error(`conformance: scale-curve at ${size} components`)
-    const result = spawnSync(
-      process.execPath,
-      [
-        path.join(import.meta.dirname, "../conformance/run.ts"),
-        "--app",
-        "scale-curve",
-        "--serve",
-        ...(namingIn(targets) ? ["--naming", namingIn(targets)!] : []),
-      ],
-      { stdio: "inherit" }
-    )
-    checked[`scale-curve/${size}`] = conformanceOutcome(
-      result.status,
-      `scale-curve at ${size} components`
-    )
+    const result = checkConformance("scale-curve", {
+      what: `scale-curve at ${size} components`,
+      naming: namingIn(targets),
+      timeout: conformanceTimeout,
+    })
+    checked[`scale-curve/${size}`] = result.outcome
+    if (result.failure) failures[`scale-curve/${size}`] = result.failure
   }
-  return { cells, conformance: checked }
+  return { cells, conformance: checked, failures }
 }
