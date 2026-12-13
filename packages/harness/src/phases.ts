@@ -6,7 +6,7 @@
  */
 import { renameSync, writeFileSync } from "node:fs"
 
-import type { PartialSession, Phase } from "./results.ts"
+import type { PartialSession, Phase, PhaseTime } from "./results.ts"
 
 /** Writes `text` to `file` through a temporary file beside it, renamed over it once complete. */
 export function writeAtomic(file: string, text: string) {
@@ -22,35 +22,46 @@ export type Step = {
 
 /**
  * Runs the steps in order and calls `save` after each: with where the session stands while a step
- * is still to come (`partial`), and with `undefined` once every step is done. A step that throws is
- * saved as the phase that failed, with its error, and the error is thrown again.
+ * is still to come (`partial`), and with `undefined` once every step is done, and each time with
+ * when every phase begun so far started and ended (`meta.phases`). A step that throws is saved as
+ * the phase that failed, with its error, and the error is thrown again.
  */
 export async function runPhases(
   steps: readonly Step[],
-  save: (partial: PartialSession | undefined) => void
+  save: (partial: PartialSession | undefined, phases: PhaseTime[]) => void,
+  now: () => Date = () => new Date()
 ): Promise<void> {
   const planned = steps.map((step) => step.phase)
   const completed: Phase[] = []
+  const phases: PhaseTime[] = []
   for (const { phase, run } of steps) {
+    const time: PhaseTime = { phase, started: now().toISOString() }
+    phases.push(time)
     try {
       await run()
     } catch (error) {
-      save({
-        planned,
-        completed: [...completed],
-        failed: {
-          phase,
-          error: error instanceof Error ? error.message : String(error),
+      time.ended = now().toISOString()
+      save(
+        {
+          planned,
+          completed: [...completed],
+          failed: {
+            phase,
+            error: error instanceof Error ? error.message : String(error),
+          },
         },
-      })
+        structuredClone(phases)
+      )
       throw error
     }
+    time.ended = now().toISOString()
     completed.push(phase)
     save(
       completed.length < planned.length
         ? { planned, completed: [...completed] }
-        : undefined
+        : undefined,
+      structuredClone(phases)
     )
   }
-  if (steps.length === 0) save(undefined)
+  if (steps.length === 0) save(undefined, [])
 }

@@ -26,6 +26,8 @@ export const MEASURES: Record<
   { label: string; tier: Tier; judged?: false }
 > = {
   build: { label: "Build, cold", tier: "A" },
+  buildMemory: { label: "Build, peak memory", tier: "A", judged: false },
+  buildCpu: { label: "Build, CPU time", tier: "A", judged: false },
   cssRaw: { label: "CSS", tier: "B" },
   cssGzip: { label: "CSS, gzip", tier: "B" },
   cssBrotli: { label: "CSS, brotli", tier: "B" },
@@ -167,6 +169,36 @@ function missingIndex(results: Results) {
   )
   return (corpus: string, scenario: string, metric: string, target: Target) =>
     index.get(`${key(corpus, scenario, metric)}|${target}`)
+}
+
+/**
+ * Every row with rounds beyond the far fences (`outliers` in `src/stats.ts`), folded away: a flag
+ * for a reader looking at a wide range, never a removal.
+ */
+function outlierSection(results: Results): string[] {
+  const flagged = results.rows.filter((row) => (row.outliers ?? []).length > 0)
+  if (flagged.length === 0) return []
+  return [
+    "## Outlier rounds",
+    "",
+    `${flagged.length} of ${results.rows.length} cells have a round more than three interquartile ranges beyond a quartile. They are flagged, not removed: every median, range and interval above includes them.`,
+    "",
+    "<details><summary>The rounds</summary>",
+    "",
+    ...flagged.map(
+      (row) =>
+        `- **${MEASURES[row.metric]?.label ?? row.metric}**, ${corpusName(row.corpus)}${row.scenario === "build" ? "" : `, ${row.scenario}`}, ${NAMES[row.target]}: ${row
+          .outliers!.map(
+            (index) => `${formatValue(row.samples[index]!, row.unit)}`
+          )
+          .join(
+            ", "
+          )} (median ${formatValue(row.median, row.unit)}, ${row.outliers!.length} of ${row.n}).`
+    ),
+    "",
+    "</details>",
+    "",
+  ]
 }
 
 /** Every round that gave no sample, cell by cell, and why: none is ever written as a number. */
@@ -636,6 +668,7 @@ export function renderReport(results: Results): string {
       : []),
     ...editor.lines,
     ...missingSection(results),
+    ...outlierSection(results),
     "## Method",
     "",
     `- **Builds** are each app's own \`vite build\`, cold (its \`dist\` and Vite cache removed first), interleaved so a round builds ${list(shown.map((target) => NAMES[target]))} in turn.`,
@@ -657,6 +690,11 @@ export function renderReport(results: Results): string {
     ...(measured.has("stylex-swc")
       ? [
           "- **StyleX (SWC)** builds the StyleX sources with `@stylexswc/unplugin`, the Rust compiler, in place of the Babel plugin; conformance compares it with the Babel build.",
+        ]
+      : []),
+    ...(results.rows.some((row) => row.metric === "buildMemory")
+      ? [
+          "- **Build, peak memory and CPU time** are the build's process tree as the system accounts it when it ends: the largest resident set of any one of its processes, and the user and system time of all of them. They are shown without a verdict.",
         ]
       : []),
     "- **Sizes** are every client asset of the type, each compressed on its own as a browser receives it: gzip at level 9, brotli at quality 11.",

@@ -6,9 +6,15 @@
  *
  * It reports a curve: every metric at every size, so the cost of a component is read from how a
  * measure grows, never from one point.
+ *
+ * The warm-up rounds run once, before the first (smallest) size: what they warm is the same at
+ * every size (the toolchain, its native binaries and the dependencies read from disk), and each
+ * size's generated sources are written just before it is built, so they are read from memory
+ * either way. Each size is still built cold, its build folder and Vite cache removed first, for the
+ * same rounds.
  */
 import { SIZES, generate } from "../../../scripts/scale-curve.ts"
-import { BUILD_METRICS, measureBuilds } from "../bench/slice.ts"
+import { BUILD_COSTS, BUILD_METRICS, measureBuilds } from "../bench/slice.ts"
 import type { BuildMetric } from "../bench/slice.ts"
 import { checkConformance } from "./check-conformance.ts"
 import type { Cell, Target } from "./results.ts"
@@ -34,6 +40,8 @@ export function measureScaleCurve({
   warmup,
   conformance = true,
   conformanceTimeout,
+  measure = measureBuilds,
+  write = generate,
 }: {
   roots: Partial<Record<Target, string>>
   /** The targets to build, in the order a round builds them. */
@@ -44,27 +52,30 @@ export function measureScaleCurve({
   conformance?: boolean
   /** Milliseconds a size's conformance run may take (`src/check-conformance.ts`). */
   conformanceTimeout?: number
+  /** What builds and what writes the components: `measureBuilds` and `generate`, unless a test. */
+  measure?: typeof measureBuilds
+  write?: (size: number) => void
 }): ScaleCurve {
   const cells: Cell[] = []
   const checked: Record<string, Outcome> = {}
   const failures: Record<string, string> = {}
-  for (const size of [...sizes].sort((a, b) => a - b)) {
-    generate(size)
+  for (const [index, size] of [...sizes].sort((a, b) => a - b).entries()) {
+    write(size)
     console.error(`scale-curve: ${size} components`)
-    const builds = measureBuilds({
+    const builds = measure({
       labels: targets.map((target) => [target, roots[target]!] as const),
       apps: ["scale-curve"],
       rounds,
-      warmup,
+      warmup: index === 0 ? warmup : 0,
     })
     for (const metric of Object.keys(BUILD_METRICS) as BuildMetric[])
       cells.push({
-        tier: metric === "build" ? "A" : "B",
+        tier: BUILD_COSTS.includes(metric) ? "A" : "B",
         corpus: `scale-curve/${size}`,
         scenario: "build",
         metric,
         unit: BUILD_METRICS[metric],
-        labels: metric === "build" ? ["cold"] : ["minified"],
+        labels: BUILD_COSTS.includes(metric) ? ["cold"] : ["minified"],
         samples: Object.fromEntries(
           targets.map((target) => [
             target,

@@ -4,6 +4,7 @@ import {
   compareMedians,
   generator,
   median,
+  outliers,
   quantile,
   summarize,
 } from "../src/stats.ts"
@@ -79,5 +80,26 @@ describe("compareMedians", () => {
 
   it("gives the same interval for the same samples", () => {
     expect(compareMedians(fast, slow)!).toEqual(compareMedians(fast, slow)!)
+  })
+})
+
+describe("outliers", () => {
+  it("flags only the rounds beyond three interquartile ranges of a quartile", () => {
+    // The layout of a run where two rounds read far less than the rest (a published session's).
+    const layout = [
+      16.3, 16.5, 2.7, 16.3, 16.1, 5.3, 19.0, 17.2, 15.2, 17.5, 16.5, 16.6,
+      15.1, 18.2, 15.5, 16.5, 17.8, 17.4, 18.0, 19.2,
+    ]
+    expect(outliers(layout)).toEqual([2, 5])
+    // Spread, but nothing standing apart.
+    expect(outliers([10, 11, 12, 13, 14, 15, 16, 17, 18, 19])).toEqual([])
+  })
+
+  it("flags any other value of a count that is the same in most rounds", () => {
+    expect(outliers([19, 19, 19, 19, 19, 19, 0, 19, 19, 19])).toEqual([6])
+  })
+
+  it("flags nothing in fewer than five rounds", () => {
+    expect(outliers([1, 1, 1, 100])).toEqual([])
   })
 })

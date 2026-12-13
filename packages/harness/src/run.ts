@@ -53,7 +53,12 @@
 import { appendFileSync, mkdirSync } from "node:fs"
 import path from "node:path"
 
-import { BUILD_METRICS, measureBuilds } from "../bench/slice.ts"
+import {
+  BUILD_COSTS,
+  BUILD_METRICS,
+  measureBuilds,
+  overApps,
+} from "../bench/slice.ts"
 import type { BuildMetric } from "../bench/slice.ts"
 import { measureLargeDom } from "../bench/large-dom.ts"
 import type { LargeDomSamples } from "../bench/large-dom.ts"
@@ -78,7 +83,14 @@ import {
 import { renderReport } from "./report.ts"
 import { missingSamples, tabulate } from "./results.ts"
 import { PREVIOUS, namingIn, sessionTargets as targetsOf } from "./targets.ts"
-import type { Cell, Meta, PartialSession, Results, Target } from "./results.ts"
+import type {
+  Cell,
+  Meta,
+  PartialSession,
+  PhaseTime,
+  Results,
+  Target,
+} from "./results.ts"
 
 const args = process.argv.slice(2)
 const option = (name: string, fallback: string) => {
@@ -181,7 +193,15 @@ if (apps.length > 0 && buildTargets.length > 0)
         ? []
         : (Object.keys(BUILD_METRICS) as BuildMetric[])) {
         const unit = BUILD_METRICS[metric]
-        const tier = metric === "build" ? "A" : "B"
+        const cost = BUILD_COSTS.includes(metric)
+        const tier = cost ? "A" : "B"
+        // Peak memory and CPU time are recorded under Bun only (`bench/slice.ts`).
+        if (
+          apps.some(
+            (app) => builds[app]![buildTargets[0]!]![metric].length === 0
+          )
+        )
+          continue
         for (const app of apps) {
           cells.push({
             tier,
@@ -189,7 +209,7 @@ if (apps.length > 0 && buildTargets.length > 0)
             scenario: "build",
             metric,
             unit,
-            labels: metric === "build" ? ["cold"] : ["minified"],
+            labels: cost ? ["cold"] : ["minified"],
             samples: Object.fromEntries(
               buildTargets.map((target) => [
                 target,
@@ -198,21 +218,22 @@ if (apps.length > 0 && buildTargets.length > 0)
             ) as Record<Target, number[]>,
           })
         }
-        // The corpus total: each round's sum over the apps, so it keeps one sample per round.
+        // The corpus total: each round's sum over the apps (for peak memory, its largest), so it
+        // keeps one sample per round.
         cells.push({
           tier,
           corpus: `${corpus}/total`,
           scenario: "build",
           metric,
           unit,
-          labels: metric === "build" ? ["cold"] : ["minified"],
+          labels: cost ? ["cold"] : ["minified"],
           samples: Object.fromEntries(
             buildTargets.map((target) => [
               target,
               Array.from({ length: rounds }, (_, round) =>
-                apps.reduce(
-                  (sum, app) => sum + builds[app]![target]![metric][round]!,
-                  0
+                overApps(
+                  metric,
+                  apps.map((app) => builds[app]![target]![metric][round]!)
                 )
               ),
             ])
@@ -317,7 +338,7 @@ if (largeDom)
       for (const metric of onlyConformance
         ? []
         : (Object.keys(BUILD_METRICS) as BuildMetric[])) {
-        if (metric === "build") continue
+        if (BUILD_COSTS.includes(metric)) continue
         cells.push({
           tier: "B",
           corpus: "large-dom",
@@ -460,7 +481,7 @@ if (editor)
 
 // 6. The files, after every phase: partial until the last is done.
 const corpusAt = corpusCommit()
-function save(partial: PartialSession | undefined) {
+function save(partial: PartialSession | undefined, phases: PhaseTime[]) {
   const missing = missingSamples(cells)
   const results: Results = {
     meta: {
@@ -498,6 +519,7 @@ function save(partial: PartialSession | undefined) {
           : onlyConformance
             ? { part: "conformance" as const }
             : {}),
+      ...(phases.length > 0 ? { phases } : {}),
       ...(partial ? { partial } : {}),
     },
     ...tabulate(cells),

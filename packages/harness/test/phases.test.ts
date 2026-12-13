@@ -5,7 +5,7 @@ import path from "node:path"
 import { describe, expect, it } from "vite-plus/test"
 
 import { runPhases, writeAtomic } from "../src/phases.ts"
-import type { PartialSession } from "../src/results.ts"
+import type { PartialSession, PhaseTime } from "../src/results.ts"
 
 const folder = () => mkdtempSync(path.join(tmpdir(), "kirana-lab-phases-"))
 
@@ -81,5 +81,47 @@ describe("runPhases", () => {
     const saved: (PartialSession | undefined)[] = []
     await runPhases([], (partial) => saved.push(partial))
     expect(saved).toEqual([undefined])
+  })
+
+  it("records when each phase started and ended, the failed one included", async () => {
+    let clock = 0
+    const now = () => new Date(Date.UTC(2026, 11, 13, 0, 0, clock++))
+    const saved: PhaseTime[][] = []
+    await expect(
+      runPhases(
+        [
+          { phase: "builds", run: () => {} },
+          {
+            phase: "runtime",
+            run: () => {
+              throw new Error("no browser")
+            },
+          },
+        ],
+        (_, phases) => saved.push(phases),
+        now
+      )
+    ).rejects.toThrow("no browser")
+    expect(saved).toEqual([
+      [
+        {
+          phase: "builds",
+          started: "2026-12-13T00:00:00.000Z",
+          ended: "2026-12-13T00:00:01.000Z",
+        },
+      ],
+      [
+        {
+          phase: "builds",
+          started: "2026-12-13T00:00:00.000Z",
+          ended: "2026-12-13T00:00:01.000Z",
+        },
+        {
+          phase: "runtime",
+          started: "2026-12-13T00:00:02.000Z",
+          ended: "2026-12-13T00:00:03.000Z",
+        },
+      ],
+    ])
   })
 })

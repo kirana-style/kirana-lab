@@ -10,6 +10,11 @@ inputs:
   previous:
     description: Also prepare the corpus at the release before, for the builds to compare with
     default: "false"
+  baselines:
+    description: >-
+      Install the StyleX and Tailwind CSS baselines and Chrome. The previous-release job builds only
+      Kirana's corpus at two releases and opens no browser, so it leaves them out.
+    default: "true"
 
 runs:
   using: composite
@@ -29,14 +34,19 @@ runs:
         bun scripts/use-kirana.ts "$VERSION"
         bun install
 
-    # The SWC baseline builds the StyleX baseline's apps, copied in before it installs.
+    # The SWC baseline builds the StyleX baseline's apps, copied in before it installs. The copy
+    # is made either way: the shared-versions check below reads the manifests it brings.
     - name: Install the baselines
       shell: bash
+      env:
+        INSTALL: ${{ inputs.baselines }}
       run: |
-        (cd baselines/stylex && bun install --frozen-lockfile)
+        if [ "$INSTALL" = "true" ]; then (cd baselines/stylex && bun install --frozen-lockfile); fi
         bun scripts/sync-stylex-swc.ts
-        (cd baselines/stylex-swc && bun install --frozen-lockfile)
-        (cd baselines/tailwind && bun install --frozen-lockfile)
+        if [ "$INSTALL" = "true" ]; then
+          (cd baselines/stylex-swc && bun install --frozen-lockfile)
+          (cd baselines/tailwind && bun install --frozen-lockfile)
+        fi
 
     # The corpus at the release before, from npm, built beside this one in the same rounds. A
     # release that cannot build today's corpus is recorded as left out, and the session goes on.
@@ -54,6 +64,7 @@ runs:
 
     # Conformance and the browser benchmarks open Chrome stable.
     - name: Chrome
+      if: inputs.baselines == 'true'
       shell: bash
       working-directory: packages/harness
       run: bunx playwright install --with-deps chrome

@@ -64,8 +64,9 @@ bun run bench:builds kirana=$PWD stylex=$PWD/baselines/stylex \
   --apps web,blocks,examples --rounds 10 --json builds.json
 ```
 
-Builds each app from each checkout, cold and interleaved, and records every round: build time, CSS
-and JavaScript raw, gzip and brotli, and the stylesheet's rule and declaration counts. It refuses an
+Builds each app from each checkout, cold and interleaved, and records every round: build time, the
+build's peak memory and CPU time (under Bun, which reads a child's resource usage), CSS and
+JavaScript raw, gzip and brotli, and the stylesheet's rule and declaration counts. It refuses an
 app that is missing from any checkout, so a corpus is never compared against a smaller one
 (fairness rule 9).
 
