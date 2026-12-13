@@ -9,40 +9,48 @@ bun run bench                                   # 10 cold build rounds, conforma
 bun run bench --rounds 2 --warmup 0 --runtime-rounds 2 --apps web --no-conformance --no-large-dom --no-scale-curve --no-editor   # a smoke run
 ```
 
-| Option                  | Default                    | What it does                                                                                               |
-| ----------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `--rounds`              | `10`                       | Cold build rounds per app, interleaved                                                                     |
-| `--warmup`              | `1`                        | Rounds run first and discarded                                                                             |
-| `--apps`                | `web,blocks,examples`      | The apps built and checked                                                                                 |
-| `--runtime-app`         | `web`                      | The app opened in the browser                                                                              |
-| `--runtime-rounds`      | `20`                       | Browser runs per build and throttling rate                                                                 |
-| `--throttle`            | `4,6`                      | CPU throttling rates                                                                                       |
-| `--large-dom-sizes`     | `1000,5000`                | Row counts of the large-dom table; `10000` and `25000` by hand                                             |
-| `--large-dom-throttle`  | `4`                        | Its CPU throttling rate                                                                                    |
-| `--no-large-dom`        | off                        | Skip the large-dom corpus                                                                                  |
-| `--scale-curve-sizes`   | `100,1000,10000`           | Component counts of the scale curve                                                                        |
-| `--no-scale-curve`      | off                        | Skip the scale curve (CI's `bench` job)                                                                    |
-| `--only-scale-curve`    | off                        | The scale curve alone (CI's `scale-curve` job)                                                             |
-| `--no-editor`           | off                        | Skip the editor (tier D)                                                                                   |
-| `--no-naming`           | off                        | Leave out Kirana built with its other naming (`kirana-hashed` from 0.4.0)                                  |
-| `--no-conformance`      | off                        | Skip the gate; the report then says the numbers are not to be quoted                                       |
-| `--no-runtime`          | off                        | Builds only                                                                                                |
-| `--only-previous`       | off                        | This release and the one before, the three apps' builds alone (CI's `previous` job; `sync-previous` first) |
-| `--only-conformance`    | off                        | One build of each app and large-dom, and conformance on them, measuring nothing (CI's `conformance` job)   |
-| `--conformance-timeout` | `90`                       | Minutes a conformance run may take before it is stopped and recorded as failed, timed out                  |
-| `--out`                 | `results/<version>/<date>` | Where the two files go                                                                                     |
+| Option                     | Default                    | What it does                                                                                                |
+| -------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `--rounds`                 | `10`                       | Cold build rounds per app, interleaved                                                                      |
+| `--warmup`                 | `1`                        | Rounds run first and discarded                                                                              |
+| `--apps`                   | `web,blocks,examples`      | The apps built and checked                                                                                  |
+| `--runtime-app`            | `web`                      | The app opened in the browser                                                                               |
+| `--runtime-rounds`         | `20`                       | Browser runs per build and throttling rate                                                                  |
+| `--throttle`               | `4,6`                      | CPU throttling rates                                                                                        |
+| `--large-dom-sizes`        | `1000,5000`                | Row counts of the large-dom table; `10000` and `25000` by hand                                              |
+| `--large-dom-throttle`     | `4`                        | Its CPU throttling rate                                                                                     |
+| `--no-large-dom`           | off                        | Skip the large-dom corpus                                                                                   |
+| `--scale-curve-sizes`      | `100,1000,10000`           | Component counts of the scale curve                                                                         |
+| `--no-scale-curve`         | off                        | Skip the scale curve (CI's `bench` part)                                                                    |
+| `--only-scale-curve`       | off                        | The scale curve alone (CI's `scale-curve` part, with `--no-conformance`)                                    |
+| `--only-curve-conformance` | off                        | Each scale-curve size built once and checked, measuring nothing (CI's `curve-conformance` part)             |
+| `--only-runtime`           | off                        | The runtime app built once, then the browser alone (CI's `runtime` part)                                    |
+| `--only-large-dom`         | off                        | The large-dom app built once, then its table alone (CI's `large-dom` part)                                  |
+| `--no-editor`              | off                        | Skip the editor (tier D)                                                                                    |
+| `--no-naming`              | off                        | Leave out Kirana built with its other naming (`kirana-hashed` from 0.4.0)                                   |
+| `--no-conformance`         | off                        | Skip the gate; the report then says the numbers are not to be quoted                                        |
+| `--no-runtime`             | off                        | Skip the browser on the runtime app                                                                         |
+| `--only-previous`          | off                        | This release and the one before, the three apps' builds alone (CI's `previous` part; `sync-previous` first) |
+| `--only-conformance`       | off                        | One build of each app and large-dom, and conformance on them, measuring nothing (CI's `conformance` part)   |
+| `--conformance-timeout`    | `90`                       | Minutes a conformance run may take before it is stopped and recorded as failed, timed out                   |
+| `--out`                    | `results/<version>/<date>` | Where the two files go                                                                                      |
 
 The two files are written after every phase, not only at the end: a session that fails keeps what
 it measured before, in a file that says it is partial (`meta.partial`: the phases planned, those
 finished, and the one that failed with its error), and the report opens with the same. A failed
 build's output is printed with the error that stops the session.
 
-CI runs the session as four jobs, the measuring one with `--no-scale-curve --no-conformance`, and
-joins their files with
-`bun src/merge.ts <session>/results.json <scale-curve>/results.json <previous>/results.json <conformance>/results.json --out <folder>`;
-each part says which it is in its file (`meta.part`). `--missing previous=<why>` (or
-`conformance=<why>`) names a part the workflow could not hand over, so the report says why its
-section is missing. A partial session or scale curve is refused; a partial previous release or
+CI runs a session as parts on runners of their own
+([METHODOLOGY.md](../../../METHODOLOGY.md#a-session-in-ci)): `src/session.ts` first reads the
+Kirana release once and checks the inputs, then `bench` runs the builds and the editor
+(`--no-runtime --no-large-dom --no-scale-curve --no-conformance`) beside one `--only-…` run per
+other part. `publish` finds each part's file and joins them with `src/join.ts`, which calls
+`src/merge.ts`; joined by hand:
+`bun src/merge.ts <bench>/results.json <runtime>/results.json <large-dom>/results.json <scale-curve>/results.json … --out <folder>`.
+Each part says which it is in its file (`meta.part`). `--missing <part>=<why>` names a part the
+workflow could not hand over, so the report says why its section is missing. A partial or missing
+browser, large-dom table or scale curve is refused, unless `--without large-dom` or
+`--without scale-curve` names it; a partial or missing previous release, conformance or curve
 conformance is left out with its reason.
 
 Its parts also run on their own, printing their raw samples as JSON:

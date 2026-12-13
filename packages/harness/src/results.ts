@@ -38,7 +38,13 @@ export type Tier = "A" | "B" | "C" | "D"
 export type Previous = {
   kirana: string
   skipped?: string
-  machine?: Pick<Meta, "hardware" | "runner" | "run">
+  machine?: Machine
+}
+
+/** Where a part of a CI session ran, when it was not the session's own runner (`src/merge.ts`). */
+export type Machine = Pick<Meta, "hardware" | "runner" | "run"> & {
+  /** The Chrome a browser part drove. */
+  chrome?: string
 }
 
 export type Meta = {
@@ -70,7 +76,12 @@ export type Meta = {
     editor?: number
   }
   /** The machine the scale curve ran on, when a job of its own measured it (`src/merge.ts`). */
-  scaleCurve?: Pick<Meta, "hardware" | "runner" | "run">
+  scaleCurve?: Machine
+  /**
+   * The machines the browser (`runtime`) and the large-dom table (`largeDom`) ran on, when a job of
+   * its own measured each (`src/merge.ts`). Absent: they ran on the session's machine.
+   */
+  machines?: Partial<Record<"runtime" | "largeDom", Machine>>
   /**
    * The release before `kirana`, built beside it (`kirana-previous`), or why it was not: a release
    * that cannot build today's corpus, or none before it (`scripts/sync-previous.ts`).
@@ -93,9 +104,20 @@ export type Meta = {
   missing?: Missing[]
   /**
    * Parts of a CI session that are not in this file, and why (`src/merge.ts`): the previous
-   * release's builds or conformance, when their job failed or did not run.
+   * release's builds, conformance or the scale curve's conformance, when their job failed or did not
+   * run; the large-dom table or the scale curve, only when the session was published without them
+   * on purpose (`publish-without`).
    */
-  missingParts?: Partial<Record<"previous" | "conformance", string>>
+  missingParts?: Partial<
+    Record<
+      | "largeDom"
+      | "scaleCurve"
+      | "curveConformance"
+      | "previous"
+      | "conformance",
+      string
+    >
+  >
   /**
    * When each phase of the run started and ended (ISO times), in the order it ran them: where a
    * job's time went. A phase that failed has its end too; one still running when the file was
@@ -110,10 +132,17 @@ export type Meta = {
    */
   partial?: PartialSession
   /**
-   * Which part of a CI session the file is, when a job of its own measured it (`src/merge.ts`):
-   * the scale curve, the previous release, or conformance; absent for the measuring session.
+   * Which part of a CI session the file is, when a job of its own measured it (`src/parts.ts`):
+   * the browser, the large-dom table, the scale curve, the scale curve's conformance, the previous
+   * release, or conformance; absent for the session the others join.
    */
-  part?: "scaleCurve" | "previous" | "conformance"
+  part?:
+    | "runtime"
+    | "largeDom"
+    | "scaleCurve"
+    | "curveConformance"
+    | "previous"
+    | "conformance"
 }
 
 /** The steps of a session, in the order `run.ts` runs them. */

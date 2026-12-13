@@ -21,9 +21,10 @@
  *   bun src/run.ts [--rounds 10] [--warmup 1] [--runtime-rounds 20] [--throttle 4,6]
  *                  [--apps web,blocks,examples] [--runtime-app web]
  *                  [--large-dom-sizes 1000,5000] [--large-dom-throttle 4] [--no-large-dom]
- *                  [--scale-curve-sizes 100,1000,10000] [--no-scale-curve | --only-scale-curve]
+ *                  [--scale-curve-sizes 100,1000,10000] [--no-scale-curve]
  *                  [--no-editor] [--no-conformance] [--no-runtime] [--no-naming]
- *                  [--only-previous | --only-conformance]
+ *                  [--only-runtime | --only-large-dom | --only-scale-curve
+ *                   | --only-curve-conformance | --only-previous | --only-conformance]
  *                  [--conformance-timeout 90] [--out <folder>]
  *
  * The corpus built with the naming the release does not use by default (`src/targets.ts`):
@@ -38,12 +39,17 @@
  * `--only-conformance` builds each app once with every implementation, large-dom too, and runs
  * conformance on them (fairness rule 8), measuring nothing: conformance needs one build, not the
  * rounds, and gives no number, so it need not share the measuring session's machine or time.
+ * `--only-curve-conformance` does the same for the scale curve: each size written, built once by
+ * every implementation and compared.
  *
- * CI runs the scale curve, the previous release and conformance as jobs of their own
- * (`--only-scale-curve`, `--only-previous`, `--only-conformance`), beside the measuring session
- * (`--no-scale-curve --no-conformance`), and joins the files with `src/merge.ts`: StyleX's Babel
- * build of 10,000 components alone takes most of an hour, and one runner would not finish them all
- * in time.
+ * `--only-runtime` builds the runtime app once with every implementation and measures the browser
+ * on it; `--only-large-dom` builds the large-dom app once and drives its table. Each compares the
+ * implementations within its own rounds on its one machine, so it can run on a runner of its own.
+ *
+ * CI runs every one of these as a part of its own (`src/parts.ts`, `bench.yml`), beside the builds
+ * and the editor (`--no-runtime --no-large-dom --no-scale-curve --no-conformance`), and joins the
+ * files with `src/join.ts`: one runner doing them one after another took the longest part's time
+ * and more, and a failure late in it cost every phase before it again.
  *
  * A conformance run that does not finish within `--conformance-timeout` minutes is stopped and
  * recorded as failed, named as timed out (`src/check-conformance.ts`).
@@ -70,6 +76,7 @@ import {
 } from "./check-conformance.ts"
 import { runPhases, writeAtomic } from "./phases.ts"
 import type { Step } from "./phases.ts"
+import { plan } from "./plan.ts"
 import { SIZES, measureScaleCurve } from "./scale-curve.ts"
 import { measureEditor } from "../bench/editor.ts"
 import type { EditorSamples } from "../bench/editor.ts"
@@ -109,20 +116,16 @@ const largeDomSizes = option("large-dom-sizes", "1000,5000")
   .split(",")
   .map(Number)
 const largeDomThrottle = Number(option("large-dom-throttle", "4"))
-// Only the scale curve, the previous release or conformance, each a CI job of its own.
-const onlyScale = flag("only-scale-curve")
-const onlyPrevious = flag("only-previous")
-const onlyConformance = flag("only-conformance")
-const only = onlyScale || onlyPrevious || onlyConformance
-// Conformance needs the large-dom app built; the measuring session drives it in the browser.
-const largeDom = !onlyScale && !onlyPrevious && !flag("no-large-dom")
-const scaleCurve = onlyScale || (!only && !flag("no-scale-curve"))
+// A whole session, or one part of a CI session (`--only-…`, `src/plan.ts`).
+const planned = plan(flag, {
+  apps: option("apps", "web,blocks,examples").split(","),
+  runtimeApp,
+})
+const onlyPrevious = planned.part === "previous"
+const { apps, runtime, editor, largeDom, scaleCurve } = planned
 const scaleCurveSizes = option("scale-curve-sizes", SIZES.join(","))
   .split(",")
   .map(Number)
-const apps = onlyScale ? [] : option("apps", "web,blocks,examples").split(",")
-const runtime = !only && !flag("no-runtime")
-const editor = !only && !flag("no-editor")
 const conformanceTimeout =
   Number(option("conformance-timeout", String(CONFORMANCE_TIMEOUT_MINUTES))) *
   60_000
@@ -175,10 +178,9 @@ if (apps.length > 0 && buildTargets.length > 0)
   steps.push({
     phase: "builds",
     run: () => {
-      // Conformance reads one build of each; the rounds are for the measures.
-      const [buildRounds, buildWarmup] = onlyConformance
-        ? [1, 0]
-        : [rounds, warmup]
+      // Conformance and the browser read one build of each; the rounds are for the measures.
+      const once = planned.builds === "once"
+      const [buildRounds, buildWarmup] = once ? [1, 0] : [rounds, warmup]
       console.error(
         `builds: ${apps.join(", ")}, ${buildWarmup} warm-up and ${buildRounds} rounds`
       )
@@ -189,7 +191,7 @@ if (apps.length > 0 && buildTargets.length > 0)
         warmup: buildWarmup,
       })
 
-      for (const metric of onlyConformance
+      for (const metric of once
         ? []
         : (Object.keys(BUILD_METRICS) as BuildMetric[])) {
         const unit = BUILD_METRICS[metric]
@@ -258,7 +260,7 @@ const check = (app: string, what = app) => {
   if (checked.failure) conformanceFailures[what] = checked.failure
   return checked.outcome
 }
-if (!onlyPrevious && !flag("no-conformance") && apps.length > 0)
+if (planned.conformance && apps.length > 0)
   steps.push({
     phase: "conformance",
     run: () => {
@@ -335,7 +337,7 @@ if (largeDom)
         rounds: 1,
         warmup: 0,
       })
-      for (const metric of onlyConformance
+      for (const metric of largeDom === "once"
         ? []
         : (Object.keys(BUILD_METRICS) as BuildMetric[])) {
         if (BUILD_COSTS.includes(metric)) continue
@@ -354,12 +356,12 @@ if (largeDom)
           ) as Record<Target, number[]>,
         })
       }
-      if (!flag("no-conformance")) {
+      if (planned.conformance) {
         console.error("conformance: large-dom")
         conformance["large-dom"] = check("large-dom")
       } else conformance["large-dom"] = "not run"
       // The browser half: the measuring session alone.
-      if (onlyConformance) return
+      if (largeDom === "once") return
       console.error(
         `large-dom: ${largeDomSizes.join(", ")} rows, ${runtimeRounds} rounds at ${largeDomThrottle}×`
       )
@@ -416,21 +418,22 @@ if (largeDom)
     },
   })
 
-// 5. The scale curve.
+// 5. The scale curve, measured; or each size built once and checked.
 if (scaleCurve)
   steps.push({
     phase: "scale-curve",
     run: () => {
+      const checkOnly = scaleCurve === "check"
       const curve = measureScaleCurve({
         roots,
         targets: sessionTargets,
         sizes: scaleCurveSizes,
-        rounds,
-        warmup,
-        conformance: !flag("no-conformance"),
+        rounds: checkOnly ? 1 : rounds,
+        warmup: checkOnly ? 0 : warmup,
+        conformance: planned.conformance,
         conformanceTimeout,
       })
-      cells.push(...curve.cells)
+      if (!checkOnly) cells.push(...curve.cells)
       Object.assign(conformance, curve.conformance)
       Object.assign(conformanceFailures, curve.failures)
     },
@@ -498,11 +501,12 @@ function save(partial: PartialSession | undefined, phases: PhaseTime[]) {
       ...(runner ? { runner } : {}),
       ...(run ? { run } : {}),
       rounds: {
-        build: rounds,
+        // A part that builds only once, for conformance or the browser, measured no build.
+        build: apps.length > 0 && planned.builds === "measure" ? rounds : 0,
         runtime: runtime ? runtimeRounds : 0,
         warmup,
-        ...(largeDom ? { largeDom: runtimeRounds } : {}),
-        ...(scaleCurve ? { scaleCurve: rounds } : {}),
+        ...(largeDom === "measure" ? { largeDom: runtimeRounds } : {}),
+        ...(scaleCurve === "measure" ? { scaleCurve: rounds } : {}),
         ...(measuredEditor ? { editor: rounds } : {}),
       },
       conformance,
@@ -512,13 +516,7 @@ function save(partial: PartialSession | undefined, phases: PhaseTime[]) {
       ...(previous ? { previous } : {}),
       ...(editorFailed ? { editorFailed } : {}),
       ...(missing.length > 0 ? { missing } : {}),
-      ...(onlyScale
-        ? { part: "scaleCurve" as const }
-        : onlyPrevious
-          ? { part: "previous" as const }
-          : onlyConformance
-            ? { part: "conformance" as const }
-            : {}),
+      ...(planned.part ? { part: planned.part } : {}),
       ...(phases.length > 0 ? { phases } : {}),
       ...(partial ? { partial } : {}),
     },
