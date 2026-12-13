@@ -3,7 +3,7 @@
  * comparisons computed from them. The report and Kirana's site read this file; nothing else is the
  * source of a published number.
  */
-import { compareMedians, summarize } from "./stats.ts"
+import { compareMedians, outliers, summarize } from "./stats.ts"
 import type { Ratio, Summary } from "./stats.ts"
 
 /**
@@ -97,6 +97,12 @@ export type Meta = {
    */
   missingParts?: Partial<Record<"previous" | "conformance", string>>
   /**
+   * When each phase of the run started and ended (ISO times), in the order it ran them: where a
+   * job's time went. A phase that failed has its end too; one still running when the file was
+   * written has none.
+   */
+  phases?: PhaseTime[]
+  /**
    * Present only on a file written before its session ended (`src/phases.ts`): the phases it
    * planned, those whose numbers are in the file, and the one that failed, with its error. A file
    * with this field is not a whole session: `src/merge.ts` refuses it as the session or the scale
@@ -120,6 +126,8 @@ export const PHASES = [
   "editor",
 ] as const
 export type Phase = (typeof PHASES)[number]
+
+export type PhaseTime = { phase: Phase; started: string; ended?: string }
 
 export type PartialSession = {
   planned: Phase[]
@@ -154,6 +162,11 @@ export type Row = Summary & {
   unit: string
   samples: number[]
   labels: string[]
+  /**
+   * Positions in `samples` of the rounds beyond the far fences (`outliers` in `src/stats.ts`):
+   * flagged in the report, kept in every statistic. Absent when there are none.
+   */
+  outliers?: number[]
 }
 
 /** Kirana against one other implementation on one cell. */
@@ -205,7 +218,14 @@ export function tabulate(cells: readonly Cell[]): {
     for (const target of TARGETS) {
       const list = samples[target] ?? []
       if (list.length === 0) continue
-      rows.push({ ...cell, target, samples: list, ...summarize(list) })
+      const flagged = outliers(list)
+      rows.push({
+        ...cell,
+        target,
+        samples: list,
+        ...summarize(list),
+        ...(flagged.length > 0 ? { outliers: flagged } : {}),
+      })
     }
     const kirana = samples.kirana ?? []
     if (kirana.length === 0) continue

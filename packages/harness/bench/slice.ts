@@ -15,6 +15,11 @@
  * of the type, the CSS and JavaScript raw, gzip -9 and brotli 11 (each file compressed on its own,
  * as a browser receives it), and the stylesheet's rule and declaration counts.
  *
+ * Beside the wall time, each build's peak memory and CPU time, read from the build's process tree
+ * as the system accounts it when the process ends (`getrusage`, through `Bun.spawnSync`): the peak
+ * is the largest resident set of any one process in it, the CPU time user and system time summed
+ * over all of them. Under Node.js, which cannot read a child's usage, the two are not recorded.
+ *
  * A build's output goes to a log file, overwritten by the next build, and a build that fails stops
  * the measure with the end of that output in its error: Vite prints errors only (`--logLevel
  * error`), so its size report, which compresses every asset, is never part of the time.
@@ -39,6 +44,8 @@ import { variant } from "../src/targets.ts"
 
 export const BUILD_METRICS = {
   build: "ms",
+  buildMemory: "bytes",
+  buildCpu: "ms",
   cssRaw: "bytes",
   cssGzip: "bytes",
   cssBrotli: "bytes",
@@ -50,6 +57,87 @@ export const BUILD_METRICS = {
 } as const
 
 export type BuildMetric = keyof typeof BUILD_METRICS
+
+/** What a build costs, as opposed to what it ships: tier A, the others tier B. */
+export const BUILD_COSTS: readonly BuildMetric[] = [
+  "build",
+  "buildMemory",
+  "buildCpu",
+]
+
+/**
+ * One round's value of a measure over several apps built one after another: their sum, or for peak
+ * memory the largest, since no two of them ran at once.
+ */
+export function overApps(metric: BuildMetric, values: readonly number[]) {
+  return metric === "buildMemory"
+    ? Math.max(0, ...values)
+    : values.reduce((total, value) => total + value, 0)
+}
+
+/** The part of `Bun.spawnSync` a build uses; absent under Node.js. */
+type SpawnSync = (options: {
+  cmd: string[]
+  cwd: string
+  env: Record<string, string | undefined>
+  stdio: ["ignore", number, number]
+}) => {
+  exitCode: number | null
+  signalCode?: string | null
+  resourceUsage?: {
+    maxRSS: number
+    cpuTime: { total: number | bigint }
+  }
+}
+const bun = (globalThis as { Bun?: { spawnSync: SpawnSync } }).Bun
+
+/**
+ * `bun run --silent build --logLevel error` in `cwd`, its output into `file`: its exit, and, under
+ * Bun, the peak memory (bytes) and CPU time (milliseconds) of its process tree.
+ */
+export function runBuild(
+  cwd: string,
+  env: Record<string, string | undefined>,
+  file: number
+): {
+  status: number | null
+  signal?: string | null
+  error?: Error
+  memory?: number
+  cpu?: number
+} {
+  // `--silent` keeps Bun from echoing the script, so the log names each build instead.
+  const cmd = ["bun", "run", "--silent", "build", "--logLevel", "error"]
+  if (bun) {
+    const result = bun.spawnSync({
+      cmd,
+      cwd,
+      env,
+      stdio: ["ignore", file, file],
+    })
+    const usage = result.resourceUsage
+    return {
+      status: result.exitCode,
+      signal: result.signalCode ?? null,
+      ...(usage
+        ? {
+            memory: usage.maxRSS,
+            cpu: Number(usage.cpuTime.total) / 1000,
+          }
+        : {}),
+    }
+  }
+  const result = spawnSync(cmd[0]!, cmd.slice(1), {
+    cwd,
+    env,
+    stdio: ["ignore", file, file],
+  })
+  return {
+    status: result.status,
+    signal: result.signal,
+    ...(result.error ? { error: result.error } : {}),
+  }
+}
 
 /** Every round's value of every metric, for one implementation's app. */
 export type BuildSamples = Record<BuildMetric, number[]>
@@ -112,16 +200,7 @@ function buildOnce(label: string, directory: string, log: string) {
   })
   const file = openSync(log, "w")
   const started = performance.now()
-  // `--silent` keeps Bun from echoing the script, so the log names each build instead.
-  const result = spawnSync(
-    "bun",
-    ["run", "--silent", "build", "--logLevel", "error"],
-    {
-      cwd: directory,
-      env: { ...process.env, ...env },
-      stdio: ["ignore", file, file],
-    }
-  )
+  const result = runBuild(directory, { ...process.env, ...env }, file)
   const build = performance.now() - started
   closeSync(file)
   if (result.status !== 0)
@@ -146,6 +225,8 @@ function buildOnce(label: string, directory: string, log: string) {
   const jsGzip = sum(js, gzip)
   return {
     build,
+    ...(result.memory === undefined ? {} : { buildMemory: result.memory }),
+    ...(result.cpu === undefined ? {} : { buildCpu: result.cpu }),
     cssRaw: sum(css, (file) => file.length),
     cssGzip,
     cssBrotli: sum(css, brotli),

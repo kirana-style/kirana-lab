@@ -53,6 +53,30 @@ export function summarize(samples: readonly number[]): Summary {
   }
 }
 
+/** Samples fewer than this have no quartiles to speak of: none is flagged. */
+export const OUTLIER_MIN_SAMPLES = 5
+/** How many interquartile ranges beyond a quartile a sample must lie to be flagged. */
+export const OUTLIER_FENCE = 3
+
+/**
+ * The positions in `samples` of the values beyond Tukey's far fences: below the first quartile, or
+ * above the third, by more than three interquartile ranges. A flag and nothing more: every
+ * statistic keeps the value (METHODOLOGY.md, "Outliers"). Three ranges, not Tukey's inner 1.5,
+ * because 10 to 20 rounds of a timing on a shared runner put about one cell in six past the inner
+ * fence; the far one leaves the rounds that stand apart. When the quartiles are equal, as for a
+ * count that is the same in most rounds, any other value is flagged.
+ */
+export function outliers(samples: readonly number[]): number[] {
+  if (samples.length < OUTLIER_MIN_SAMPLES) return []
+  const sorted = ascending(samples)
+  const low = quantile(sorted, 0.25)
+  const high = quantile(sorted, 0.75)
+  const reach = OUTLIER_FENCE * (high - low)
+  return samples.flatMap((value, index) =>
+    value < low - reach || value > high + reach ? [index] : []
+  )
+}
+
 /** A small, fast, seeded generator (mulberry32): the same seed gives the same sequence. */
 export function generator(seed: number): () => number {
   let state = seed >>> 0

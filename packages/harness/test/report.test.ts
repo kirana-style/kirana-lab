@@ -547,4 +547,72 @@ describe("renderReport", () => {
     )
     expect(renderReport(results())).not.toContain("Missing samples")
   })
+
+  it("flags outlier rounds in a folded list, and keeps them in every statistic", () => {
+    const layout = [16.3, 16.5, 2.7, 16.3, 16.1, 5.3, 19.0, 17.2, 15.2, 17.5]
+    const tabulated = tabulate([
+      {
+        tier: "C",
+        corpus: "three-way/web",
+        scenario: "CPU throttled 6×, about 6000 elements",
+        metric: "layout",
+        unit: "ms",
+        labels: ["throttle-6"],
+        samples: {
+          kirana: [16, 17, 16, 17, 16, 17, 16, 17, 16, 17],
+          "stylex-swc": layout,
+        },
+      },
+    ])
+    const flagged = tabulated.rows.find((row) => row.target === "stylex-swc")!
+    expect(flagged.outliers).toEqual([2, 5])
+    // Kept: the lowest is the outlier itself.
+    expect(flagged.min).toBe(2.7)
+    expect(
+      tabulated.rows.find((row) => row.target === "kirana")
+    ).not.toHaveProperty("outliers")
+    const report = renderReport({ meta, ...tabulated })
+    expect(report).toContain("## Outlier rounds")
+    expect(report).toContain(
+      "- **Layout**, `apps/web`, CPU throttled 6×, about 6000 elements, StyleX (SWC): 2.7 ms, 5.3 ms (median 16.3 ms, 2 of 10)."
+    )
+    expect(renderReport(results())).not.toContain("Outlier rounds")
+  })
+
+  it("shows a build's peak memory and CPU time without a verdict", () => {
+    const report = renderReport({
+      meta,
+      ...tabulate([
+        {
+          tier: "A",
+          corpus: "three-way/total",
+          scenario: "build",
+          metric: "buildMemory",
+          unit: "bytes",
+          labels: ["cold"],
+          samples: {
+            kirana: [500e6, 510e6, 505e6],
+            stylex: [300e6, 301e6, 302e6],
+          },
+        },
+        {
+          tier: "A",
+          corpus: "three-way/total",
+          scenario: "build",
+          metric: "buildCpu",
+          unit: "ms",
+          labels: ["cold"],
+          samples: { kirana: [3000, 3100, 3050], stylex: [9000, 9100, 9050] },
+        },
+      ]),
+    })
+    expect(report).toContain(
+      "| Build, peak memory | 505.00 MB <sub>500.00 MB–510.00 MB</sub> | 301.00 MB <sub>300.00 MB–302.00 MB</sub> | 1.68× not judged |"
+    )
+    expect(report).toContain("| Build, CPU time | 3.05 s")
+    expect(report).toContain(
+      "In this run, no measure has Kirana higher with confidence."
+    )
+    expect(report).toContain("- **Build, peak memory and CPU time**")
+  })
 })

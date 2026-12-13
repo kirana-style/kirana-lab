@@ -46,8 +46,9 @@ seeded generator (`src/data/orders.ts`, the same file in every implementation), 
 
 A third corpus asks how the cost grows. `scripts/scale-curve.ts` writes 100, 1,000 and 10,000
 components into each implementation's `apps/scale-curve` (git-ignored, written before each size
-is built), and each size is built cold for the same rounds as the demos. The report shows every
-measure at every size, a curve, never one point.
+is built), and each size is built cold for the same rounds as the demos. The warm-up rounds run
+once, before the first size: what they warm (the toolchain and the dependencies read from disk) is
+the same at every size. The report shows every measure at every size, a curve, never one point.
 
 - **The components.** Each is a card: a root, a title and a button. One seeded sequence decides what
   each one uses, so the first 100 are the same at every size and the shares do not change with it:
@@ -146,12 +147,12 @@ too, beside this one in the same rounds, on one machine.
 
 ## Tiers
 
-| Tier            | What it measures                                                                                      |
-| --------------- | ----------------------------------------------------------------------------------------------------- |
-| **A, build**    | Wall time of each app's `vite build`, cold.                                                           |
-| **B, artifact** | What the build ships: CSS and JavaScript, raw and compressed; rule and declaration counts.            |
-| **C, runtime**  | What the stylesheet costs the browser: style recalculation, layout and frame times.                   |
-| **D, editor**   | Kirana's language server: indexing, hover and diagnostics latency, memory; `kirana-style check` time. |
+| Tier            | What it measures                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------- |
+| **A, build**    | Wall time of each app's `vite build`, cold; beside it, its peak memory and CPU time, without a verdict. |
+| **B, artifact** | What the build ships: CSS and JavaScript, raw and compressed; rule and declaration counts.              |
+| **C, runtime**  | What the stylesheet costs the browser: style recalculation, layout and frame times.                     |
+| **D, editor**   | Kirana's language server: indexing, hover and diagnostics latency, memory; `kirana-style check` time.   |
 
 ## Fairness rules
 
@@ -191,7 +192,17 @@ too, beside this one in the same rounds, on one machine.
 - **Nothing to divide by.** A measure that is often 0, such as style recalculation while scrolling,
   can have a median of 0, or an interval a 0 leaves unbounded. Such a cell states no ratio: its
   medians are shown, and the comparison is left out rather than written as infinity.
-- **Outliers.** Never removed silently: an exclusion is listed with its reason.
+- **Outliers.** Never removed silently: an exclusion is listed with its reason. A round more than
+  three interquartile ranges below the first quartile or above the third (Tukey's far fences, in
+  cells of five rounds or more) is flagged: `outliers` on its row gives its positions in `samples`,
+  and the report lists it under "Outlier rounds". A flag changes nothing: every median, range,
+  interval and verdict includes the round. The far fences, not the inner ones at 1.5 ranges,
+  because 10 to 20 rounds on a shared runner put about one cell in six past the inner ones.
+- **Build cost beyond time.** Each build's peak memory (the largest resident set of any process in
+  it) and CPU time (user and system, summed over its processes) are recorded as the system accounts
+  them when the build ends. They are shown, with their ratios, and never judged: a verdict on them
+  is not part of these rules yet.
+- **Where the time went.** `meta.phases` gives when each phase of a run started and ended.
 - **Missing samples.** A round whose interaction failed gives no sample, never a 0 or the time of
   something that did not happen. A hover that fails leaves that run's hover time, hover
   recalculations and layout (which spans the hovers) out; a `kirana-style check` that ends other
