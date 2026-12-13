@@ -65,6 +65,13 @@ A session runs when Kirana publishes a release, every Monday against npm's `late
 (Actions, then `bench`, then Run workflow). A release marked as a pre-release did not pass
 conformance: its numbers are kept for the record and never quoted.
 
+In CI a session is seven parts side by side, each on a runner of its own: the builds and the
+editor, the browser, the large-dom table, the scale curve, the scale curve's conformance, the
+previous release and conformance, all installing the one Kirana release a first job reads. A part
+that failed is measured again on its own: Run workflow with `parts` naming it and `from-run` the
+failed run's id, and the other parts come from that run.
+[METHODOLOGY.md](METHODOLOGY.md#a-session-in-ci) lists the parts and what each runs.
+
 A job that fails still keeps its files as an artifact of the run: they are written after every
 phase, and a file from a session that stopped says so (`meta.partial`). Such a file is never
 published; [METHODOLOGY.md](METHODOLOGY.md#a-session-that-stops) says what happens to it, and what a

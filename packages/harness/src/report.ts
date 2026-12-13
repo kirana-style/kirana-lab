@@ -8,6 +8,7 @@ import { BUDGETS } from "../bench/editor.ts"
 import { OTHERS, TARGETS } from "./results.ts"
 import type {
   Comparison,
+  Machine,
   Missing,
   Results,
   Row,
@@ -485,8 +486,16 @@ function curve(
   })
 }
 
+/** A machine in one line: "ubuntu26 20261129: AMD EPYC 7763, 4 cores, 16 GB". */
+const machineLine = ({ runner, hardware }: Machine) =>
+  `${runner ? `${runner}: ` : ""}${hardware.cpu}, ${hardware.cores} cores, ${hardware.ramGb} GB`
+
 export function renderReport(results: Results): string {
   const { meta } = results
+  // A part's machine is named when a runner of its own measured it; on one machine, nothing differs.
+  const machines = Object.fromEntries(
+    Object.entries(meta.machines ?? {}).filter(([, machine]) => machine.runner)
+  ) as NonNullable<typeof meta.machines>
   const failed = Object.entries(meta.conformance).filter(
     ([, state]) => state !== "passed"
   )
@@ -590,6 +599,9 @@ export function renderReport(results: Results): string {
             "Those builds are not shown to render the same, so their numbers below are for tracking only and must not be quoted (METHODOLOGY.md, rule 8)." +
             (meta.missingParts?.conformance
               ? ` Conformance is not in this session: ${meta.missingParts.conformance}.`
+              : "") +
+            (meta.missingParts?.curveConformance
+              ? ` The scale curve's conformance is not in this session: ${meta.missingParts.curveConformance}.`
               : ""),
           "",
         ]
@@ -600,6 +612,12 @@ export function renderReport(results: Results): string {
     `| Kirana | ${meta.kirana}, from npm |`,
     `| Versions | ${targets} |`,
     `| Machine | ${meta.runner ? `${meta.runner}: ` : ""}${meta.hardware.cpu}, ${meta.hardware.cores} cores, ${meta.hardware.ramGb} GB, ${meta.hardware.os} |`,
+    ...(machines.runtime
+      ? [`| Browser | its own runner, ${machineLine(machines.runtime)} |`]
+      : []),
+    ...(machines.largeDom
+      ? [`| large-dom | its own runner, ${machineLine(machines.largeDom)} |`]
+      : []),
     `| Tools | Node.js ${meta.runtime.node}, Bun ${meta.runtime.bun}${meta.runtime.chrome ? `, Chrome ${meta.runtime.chrome}` : ""} |`,
     `| Rounds | ${meta.rounds.build} cold builds per app after ${meta.rounds.warmup} warm-up; ${meta.rounds.runtime} runtime runs${meta.rounds.largeDom ? `; ${meta.rounds.largeDom} rounds at each large-dom size` : ""}${meta.rounds.scaleCurve ? `; ${meta.rounds.scaleCurve} cold builds at each scale-curve size` : ""}${meta.rounds.editor ? `; ${meta.rounds.editor} editing sessions` : ""} |`,
     `| Corpus | commit \`${meta.corpusCommit.slice(0, 7)}\` |`,
@@ -643,7 +661,24 @@ export function renderReport(results: Results): string {
       "",
       ...table(results, corpus, "build", shown),
     ]),
-    ...(runtime.length > 0 ? ["## In the browser", ""] : []),
+    ...(runtime.length > 0 || meta.missingParts?.largeDom
+      ? [
+          "## In the browser",
+          "",
+          ...(machines.runtime || machines.largeDom
+            ? [
+                "These ran on runners of their own, named above the tables: each compared every implementation within its own rounds on its one machine, so compare within a table, never across them.",
+                "",
+              ]
+            : []),
+          ...(meta.missingParts?.largeDom
+            ? [
+                `The large-dom table is not in this session: ${meta.missingParts.largeDom}.`,
+                "",
+              ]
+            : []),
+        ]
+      : []),
     ...runtime.flatMap((entry) => {
       const [corpus, scenario] = entry.split("|") as [string, string]
       return [
@@ -665,7 +700,14 @@ export function renderReport(results: Results): string {
             ...table(results, `scale-curve/${size}`, "build", shown),
           ]),
         ]
-      : []),
+      : meta.missingParts?.scaleCurve
+        ? [
+            "## Scale curve",
+            "",
+            `Not in this session: ${meta.missingParts.scaleCurve}. It was published without it on purpose; the other sections stand.`,
+            "",
+          ]
+        : []),
     ...editor.lines,
     ...missingSection(results),
     ...outlierSection(results),

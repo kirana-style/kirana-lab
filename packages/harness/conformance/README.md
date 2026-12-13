@@ -190,11 +190,12 @@ the component's entries wins and why.
 
 ## In CI
 
-Every benchmark session runs conformance (`.github/workflows/bench.yml`). Its `conformance` job
+Every benchmark session runs conformance (`.github/workflows/bench.yml`). Its `conformance` part
 builds the three apps and large-dom once with every implementation and compares each at rest
-(`bun packages/harness/src/run.ts --only-conformance`, which calls `run.ts --serve` per app); the
-`scale-curve` job compares each size right after building it. A session that does not pass is
-published as a prerelease, which the site never reads (fairness rule 8). Pull requests do not run
+(`bun packages/harness/src/run.ts --only-conformance`, which calls `run.ts --serve` per app); its
+`curve-conformance` part writes each scale-curve size, builds it once with every implementation
+and compares it (`run.ts --only-curve-conformance`). A session that does not pass is published as
+a prerelease, which the site never reads (fairness rule 8). Pull requests do not run
 it: `ci.yml` builds every implementation, but comparing every route in a browser is too slow for
 each push.
 

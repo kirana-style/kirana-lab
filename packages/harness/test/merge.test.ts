@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test"
 
-import { merge, mergeParts, missingOptions } from "../src/merge.ts"
+import {
+  merge,
+  mergeParts,
+  missingOptions,
+  withoutOptions,
+} from "../src/merge.ts"
 import { renderReport } from "../src/report.ts"
 import { conformanceOutcome, tabulate } from "../src/results.ts"
 import type { Meta, Results } from "../src/results.ts"
@@ -39,9 +44,36 @@ const build = (corpus: string, kirana: number[], stylex: number[]) =>
     },
   ])
 
+/** One implementation pair's browser cell, tier C, on `corpus`. */
+const browser = (corpus: string, metric: string, kirana: number[]) =>
+  tabulate([
+    {
+      tier: "C",
+      corpus,
+      scenario: "CPU throttled 4×, about 6000 elements",
+      metric,
+      unit: "ms",
+      labels: ["throttle-4"],
+      samples: { kirana, stylex: kirana.map((value) => value * 2) },
+    },
+  ])
+
+const join = (...parts: ReturnType<typeof tabulate>[]) => ({
+  rows: parts.flatMap((part) => part.rows),
+  comparisons: parts.flatMap((part) => part.comparisons),
+})
+
+/**
+ * A session as one job measured it until the browser and the large-dom table had parts of their
+ * own: the builds, the browser and the table on one machine.
+ */
 const session: Results = {
   meta,
-  ...build("three-way/web", [1000, 1010, 990], [3000, 3030, 2970]),
+  ...join(
+    build("three-way/web", [1000, 1010, 990], [3000, 3030, 2970]),
+    browser("three-way/web", "scheme", [10, 11, 9]),
+    browser("large-dom/1000", "filter", [50, 51, 49])
+  ),
 }
 
 const curve: Results = {
@@ -97,7 +129,12 @@ describe("merge", () => {
   it("keeps each half's own corpora, and records the curve's machine beside the session's", () => {
     const merged = merge(session, curve)
     expect(new Set(merged.rows.map((row) => row.corpus))).toEqual(
-      new Set(["three-way/web", "scale-curve/100", "scale-curve/1000"])
+      new Set([
+        "three-way/web",
+        "large-dom/1000",
+        "scale-curve/100",
+        "scale-curve/1000",
+      ])
     )
     expect(merged.meta.hardware.cpu).toBe("Session CPU")
     expect(merged.meta.scaleCurve?.hardware.cpu).toBe("Curve CPU")
@@ -114,6 +151,7 @@ describe("merge", () => {
     expect(new Set(merged.rows.map((row) => row.corpus))).toEqual(
       new Set([
         "three-way/web",
+        "large-dom/1000",
         "scale-curve/100",
         "scale-curve/1000",
         "previous/total",
@@ -290,7 +328,10 @@ describe("merge, with a part that stopped", () => {
       }).meta.missingParts
     ).toBeUndefined()
     expect(() => missingOptions(["--missing", "curve=why"])).toThrow(
-      "--missing wants previous=<why> or conformance=<why>"
+      'not a part: "curve"; one of runtime, large-dom, scale-curve, curve-conformance, previous, conformance'
+    )
+    expect(() => missingOptions(["--missing", "previous"])).toThrow(
+      "--missing wants <part>=<why>"
     )
   })
 
@@ -322,6 +363,298 @@ describe("merge, with a part that stopped", () => {
     expect(renderReport(merged)).toContain(
       "`blocks` (failed: timed out: it did not finish within 90 min)"
     )
+  })
+})
+
+describe("merge, with the browser, large-dom and the curve's conformance as parts of their own", () => {
+  const machine = (cpu: string) => ({
+    hardware: { cpu, cores: 4, ramGb: 16, os: "Linux" },
+    runner: `ubuntu26 ${cpu}`,
+  })
+  /** The bench part: the builds and the editor, and conformance not run there. */
+  const builds: Results = {
+    meta: {
+      ...meta,
+      conformance: { web: "not run" },
+      rounds: { build: 3, runtime: 0, warmup: 1, editor: 3 },
+    },
+    ...build("three-way/web", [1000, 1010, 990], [3000, 3030, 2970]),
+  }
+  const runtimePart: Results = {
+    meta: {
+      ...meta,
+      ...machine("Browser CPU"),
+      runtime: { node: "24.0.0", bun: "1.4.3", chrome: "150.0.1" },
+      rounds: { build: 3, runtime: 20, warmup: 1 },
+      conformance: { web: "not run" },
+      part: "runtime",
+      missing: [
+        {
+          tier: "C",
+          corpus: "three-way/web",
+          scenario: "CPU throttled 4×, about 6000 elements",
+          metric: "scheme",
+          target: "stylex",
+          rounds: ["round 2: the hover target was not found"],
+        },
+      ],
+    },
+    ...join(
+      browser("three-way/web", "scheme", [12, 13, 11]),
+      // Not its own: a part's rows outside its corpora are never taken.
+      build("three-way/blocks", [1, 1, 1], [2, 2, 2])
+    ),
+  }
+  const largeDomPart: Results = {
+    meta: {
+      ...meta,
+      ...machine("Table CPU"),
+      runtime: { node: "24.0.0", bun: "1.4.3", chrome: "150.0.2" },
+      rounds: { build: 3, runtime: 0, warmup: 1, largeDom: 20 },
+      conformance: { "large-dom": "not run" },
+      part: "largeDom",
+    },
+    ...join(
+      build("large-dom", [100, 100, 100], [90, 90, 90]),
+      browser("large-dom/1000", "filter", [50, 51, 49])
+    ),
+  }
+  const measuredCurve: Results = {
+    ...curve,
+    meta: {
+      ...curve.meta,
+      conformance: {
+        "scale-curve/100": "not run",
+        "scale-curve/1000": "not run",
+      },
+    },
+  }
+  const curveChecked: Results = {
+    meta: {
+      ...meta,
+      ...machine("Check CPU"),
+      conformance: {
+        "scale-curve/100": "passed",
+        "scale-curve/1000": "failed",
+      },
+      conformanceFailures: { "scale-curve/1000": "could not run (exit 2)" },
+      part: "curveConformance",
+    },
+    rows: [],
+    comparisons: [],
+  }
+  const checked: Results = {
+    meta: {
+      ...meta,
+      conformance: { web: "passed", "large-dom": "passed" },
+      part: "conformance",
+    },
+    rows: [],
+    comparisons: [],
+  }
+  const all = [runtimePart, largeDomPart, measuredCurve, curveChecked, checked]
+
+  it("takes each part's corpora, rounds and machine, the browser's Chrome first", () => {
+    const merged = merge(builds, ...all)
+    expect(
+      new Set(merged.rows.map((row) => `${row.tier} ${row.corpus}`))
+    ).toEqual(
+      new Set([
+        "A three-way/web",
+        "B three-way/web",
+        "C three-way/web",
+        "B large-dom",
+        "A large-dom",
+        "C large-dom/1000",
+        "A scale-curve/100",
+        "B scale-curve/100",
+        "A scale-curve/1000",
+        "B scale-curve/1000",
+      ])
+    )
+    expect(merged.meta.rounds).toEqual({
+      build: 3,
+      runtime: 20,
+      warmup: 1,
+      editor: 3,
+      largeDom: 20,
+      scaleCurve: 3,
+    })
+    expect(merged.meta.runtime.chrome).toBe("150.0.1")
+    expect(merged.meta.hardware.cpu).toBe("Session CPU")
+    expect(merged.meta.machines).toEqual({
+      runtime: { ...machine("Browser CPU"), chrome: "150.0.1" },
+      largeDom: { ...machine("Table CPU"), chrome: "150.0.2" },
+    })
+    expect(merged.meta.missing).toEqual(runtimePart.meta.missing)
+    expect(merged.meta.missingParts).toBeUndefined()
+    const report = renderReport(merged)
+    expect(report).toContain(
+      "| Browser | its own runner, ubuntu26 Browser CPU: Browser CPU, 4 cores, 16 GB |"
+    )
+    expect(report).toContain(
+      "| large-dom | its own runner, ubuntu26 Table CPU: Table CPU, 4 cores, 16 GB |"
+    )
+    expect(report).toContain(
+      "These ran on runners of their own, named above the tables"
+    )
+    // Every part on one machine, without a runner: nothing to tell apart.
+    const local = (part: Results) => ({
+      ...part,
+      meta: { ...part.meta, runner: undefined },
+    })
+    const together = renderReport(
+      merge(builds, local(runtimePart), local(largeDomPart), measuredCurve)
+    )
+    expect(together).not.toContain("| Browser |")
+    expect(together).not.toContain("These ran on runners of their own")
+  })
+
+  it("lets a conformance part's outcome stand over a measuring part's not run, in any order", () => {
+    const expected = {
+      web: "passed",
+      "large-dom": "passed",
+      "scale-curve/100": "passed",
+      "scale-curve/1000": "failed",
+    }
+    expect(merge(builds, ...all).meta.conformance).toEqual(expected)
+    const reversed = merge(builds, ...[...all].reverse())
+    expect(reversed.meta.conformance).toEqual(expected)
+    expect(reversed.meta.conformanceFailures).toEqual({
+      "scale-curve/1000": "could not run (exit 2)",
+    })
+  })
+
+  it("keeps the curve unchecked, and says why, when its conformance is missing", () => {
+    const merged = mergeParts(
+      builds,
+      [runtimePart, largeDomPart, measuredCurve, checked],
+      { missing: { curveConformance: "its job ended in failure" } }
+    )
+    expect(merged.meta.conformance["scale-curve/100"]).toBe("not run")
+    expect(merged.meta.missingParts).toEqual({
+      curveConformance: "its job ended in failure",
+    })
+    expect(renderReport(merged)).toContain(
+      "The scale curve's conformance is not in this session: its job ended in failure."
+    )
+    // A curve from before the split carries its own outcomes: nothing is missing.
+    expect(
+      mergeParts(builds, [runtimePart, largeDomPart, curve, checked], {
+        missing: { curveConformance: "it did not run here" },
+      }).meta.missingParts
+    ).toBeUndefined()
+  })
+
+  it("refuses a session without the browser, the large-dom table or the scale curve", () => {
+    expect(() =>
+      mergeParts(builds, [largeDomPart, measuredCurve], {
+        missing: { runtime: "its job ended in failure" },
+      })
+    ).toThrow(
+      "the browser is not in this session (its job ended in failure): measure it again (bench.yml with parts: runtime, from-run naming this run) before publishing"
+    )
+    expect(() => merge(builds, runtimePart, measuredCurve)).toThrow(
+      "the large-dom table is not in this session: measure it again (bench.yml with parts: large-dom, from-run naming this run) before publishing, or publish without it (publish-without: large-dom)"
+    )
+    expect(() =>
+      merge(builds, runtimePart, largeDomPart, {
+        ...measuredCurve,
+        meta: {
+          ...measuredCurve.meta,
+          partial: { planned: ["scale-curve"], completed: [] },
+        },
+      })
+    ).toThrow(
+      "the scale curve is partial, its run was stopped before it ended; no phase finished: measure it again (bench.yml with parts: scale-curve, from-run naming this run) before publishing, or publish without it (publish-without: scale-curve)"
+    )
+    expect(() =>
+      mergeParts(builds, [largeDomPart, measuredCurve], {
+        without: ["runtime"],
+      })
+    ).toThrow(
+      "a session is never published without the browser: only large-dom or scale-curve"
+    )
+  })
+
+  it("publishes without the curve or the large-dom table only when asked, and says so", () => {
+    const merged = mergeParts(
+      builds,
+      [
+        runtimePart,
+        {
+          ...largeDomPart,
+          meta: {
+            ...largeDomPart.meta,
+            partial: {
+              planned: ["large-dom"],
+              completed: [],
+              failed: { phase: "large-dom", error: "a server did not start" },
+            },
+          },
+        },
+        checked,
+      ],
+      {
+        missing: { scaleCurve: "its job ended in failure" },
+        without: withoutOptions([
+          "--without",
+          "scale-curve",
+          "--without",
+          "large-dom",
+        ]),
+      }
+    )
+    expect(merged.rows.some((row) => row.corpus.startsWith("large-dom"))).toBe(
+      false
+    )
+    expect(merged.meta.missingParts).toEqual({
+      largeDom:
+        "its part is partial, its run stopped in large-dom (a server did not start); no phase finished",
+      scaleCurve: "its job ended in failure",
+    })
+    const report = renderReport(merged)
+    expect(report).toContain(
+      "## Scale curve\n\nNot in this session: its job ended in failure. It was published without it on purpose; the other sections stand."
+    )
+    expect(report).toContain(
+      "The large-dom table is not in this session: its part is partial"
+    )
+    expect(() => withoutOptions(["--without", "runtime"])).toThrow(
+      '--without: "runtime" is not one of large-dom, scale-curve'
+    )
+  })
+
+  it("replaces an older session's browser with a part measured again, and keeps the rest", () => {
+    const older: Results = {
+      ...session,
+      meta: {
+        ...session.meta,
+        rounds: { build: 3, runtime: 20, warmup: 1, largeDom: 20 },
+        runtime: { node: "24.0.0", bun: "1.4.3", chrome: "149.0.0" },
+        missing: [
+          { ...runtimePart.meta.missing![0]!, rounds: ["round 1: older"] },
+        ],
+      },
+    }
+    const merged = merge(older, runtimePart, curve)
+    const scheme = merged.rows.filter(
+      (row) => row.metric === "scheme" && row.target === "kirana"
+    )
+    expect(scheme.map((row) => row.samples)).toEqual([[12, 13, 11]])
+    expect(merged.meta.missing).toEqual(runtimePart.meta.missing)
+    expect(merged.meta.runtime.chrome).toBe("150.0.1")
+    // Its large-dom table stands, measured with the rest of it.
+    expect(merged.rows.some((row) => row.corpus === "large-dom/1000")).toBe(
+      true
+    )
+    expect(merged.meta.machines?.largeDom).toBeUndefined()
+    // It checked its apps itself: conformance is not missing.
+    expect(
+      mergeParts(older, [runtimePart, curve], {
+        missing: { conformance: "it did not run here" },
+      }).meta.missingParts
+    ).toBeUndefined()
   })
 })
 

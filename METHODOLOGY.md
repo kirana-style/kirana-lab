@@ -60,11 +60,14 @@ the same at every size. The report shows every measure at every size, a curve, n
   StyleX sources.
 - **Tailwind is told where they are.** Tailwind does not scan git-ignored files, so its app's
   stylesheet adds `@source "./generated"` to the shared one: its documented way to name them.
-- **Conformance** compares every size's page, every component on it, right after that size's builds:
-  a size or build-time result at 10,000 components compares like with like.
-- **Its own job in CI.** StyleX's Babel build of 10,000 components takes minutes each round, so the
-  curve runs beside the session on a runner of its own. Its four implementations are compared on
-  that one machine, which the report names; `src/merge.ts` joins the two files.
+- **Conformance** compares every size's page, every component on it, so a size or build-time result
+  at 10,000 components compares like with like. In CI it is a part of its own
+  (`run.ts --only-curve-conformance`): each size is written from the same seeded sequence, built
+  once by every implementation and compared, while the curve's own part only builds and measures.
+  A session run in one go checks each size right after that size's builds.
+- **A part of its own in CI.** StyleX's Babel build of 10,000 components takes minutes each round,
+  so the curve runs beside the rest of the session on a runner of its own. Its implementations are
+  compared on that one machine, which the report names; `src/merge.ts` joins the files.
 
 ### The editor (tier D)
 
@@ -164,16 +167,20 @@ too, beside this one in the same rounds, on one machine.
 3. **Recommended configuration.** Each uses its documented production setup, minified.
 4. **Direct builds.** Each app's own `vite build`, never through a task cache.
 5. **Cold builds labelled.** Caches are removed before a cold build.
-6. **One machine, one session.** All of them are measured on the same machine in the same run, and
-   numbers from different runs are never compared. A release is set against the one before only
-   where both were built on one machine, in the same rounds (the previous-release job).
+6. **One machine, one session.** Every implementation a comparison sets side by side is measured on
+   the same machine in the same run, in the same rounds, and numbers from different runs are never
+   compared. A session in CI is several parts, each on a runner of its own (below): each part
+   compares within itself, and no ratio takes one side from one part and the other from another. A
+   release is set against the one before only where both were built on one machine, in the same
+   rounds (the previous-release part).
 7. **Feature parity.** Where one cannot express what the others do, the result says so.
 8. **Correctness first.** An implementation's numbers count only if its conformance run passed.
-   Conformance needs one build of each implementation and gives no number, so CI runs it as a job
-   of its own beside the measuring session, on the same commit and release (`run.ts
-   --only-conformance`): the builds are the same output, and the measures are taken whatever it
-   finds. A session it did not pass is published as a prerelease, which the site never reads. A run
-   that timed out or could not run is recorded as failed, with why (`meta.conformanceFailures`).
+   Conformance needs one build of each implementation and gives no number, so CI runs it as parts
+   of their own beside the measuring ones, on the same commit and release (`run.ts
+   --only-conformance`, and `--only-curve-conformance` for the scale curve): the builds are the
+   same output, and the measures are taken whatever it finds. A session it did not pass is
+   published as a prerelease, which the site never reads. A run that timed out or could not run is
+   recorded as failed, with why (`meta.conformanceFailures`).
 9. **Only shared applications.** An app that exists for one implementation and not the others is
    not measured.
 
@@ -219,16 +226,54 @@ done the file carries `meta.partial`: the phases planned, those finished, and th
 with its error. So a session that fails, or that its job's time limit stops, keeps what it measured
 before, and CI keeps that file even when the job fails.
 
-A partial file is never published as a session. `src/merge.ts` refuses a partial session or scale
-curve, since a release is not published without them; a partial previous release or conformance is
-left out like a part that did not run. A part that is missing for any reason is named in
-`meta.missingParts` with why, and its section of the report says so rather than disappearing:
-without conformance the session is a prerelease (rule 8), and without the previous release its
-section says it was not measured and why.
+A partial file is never published as a session. `src/merge.ts` refuses a session whose builds,
+browser, large-dom table or scale curve is partial or missing, since Kirana's site reads them, unless
+the maintainer named the large-dom table or the scale curve to publish without (below). A partial
+previous release, conformance or curve conformance is left out like a part that did not run. A part
+that is missing for any reason is named in `meta.missingParts` with why, and its section of the
+report says so rather than disappearing: without conformance, or without the scale curve's, the
+session is a prerelease (rule 8), and without the previous release its section says it was not
+measured and why.
 
 A conformance run that does not finish within its time limit (90 minutes, longer than a whole
 conformance job takes) is stopped with the servers it started, and recorded as failed, named as
 timed out in `meta.conformanceFailures`, as a run that could not be made is.
+
+## A session in CI
+
+`.github/workflows/bench.yml` runs a session as parts side by side, each a job on a runner of its
+own, after one small job that settles what they measure:
+
+| Part                | What it measures                                                                                     | `run.ts`                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `session`           | Nothing: it reads the Kirana release once (npm's `latest` unless one is named) and checks the inputs | `src/session.ts`                                                |
+| `bench`             | The three apps' builds (tiers A and B) and the editor (tier D)                                       | `--no-runtime --no-large-dom --no-scale-curve --no-conformance` |
+| `runtime`           | The browser (tier C) on `apps/web`, which it builds once with every implementation first             | `--only-runtime --no-conformance`                               |
+| `large-dom`         | The large-dom table, built once and driven at each size                                              | `--only-large-dom --no-conformance`                             |
+| `scale-curve`       | The scale curve's builds                                                                             | `--only-scale-curve --no-conformance`                           |
+| `curve-conformance` | Nothing: each scale-curve size built once and compared                                               | `--only-curve-conformance`                                      |
+| `previous`          | This release and the one before, the three apps' builds                                              | `--only-previous`                                               |
+| `conformance`       | Nothing: each app and large-dom built once and compared                                              | `--only-conformance`                                            |
+
+`publish` joins their files (`src/join.ts`, `src/merge.ts`), records each part's machine, and
+publishes the session.
+
+- **One release.** Every part installs the release the first job read, so a release published
+  while a session runs never gives its parts different releases.
+- **Comparisons stay in their part.** Each part interleaves every implementation it compares in its
+  own rounds on its one machine, so a tier on a runner of its own is compared as fairly as before.
+  The report names each part's machine. Since the browser and the large-dom table no longer follow
+  the builds on one runner, each starts on a fresh machine whose processor may differ from the
+  other parts': a change in the conditions their numbers are taken in, the same for every
+  implementation in them, not in how they are measured.
+- **One part again.** A part that failed is measured again on its own, while nothing else is: the
+  workflow run by hand with `parts` naming it and `from-run` the failed run's id. `publish` then
+  takes every other part from that run, which must have measured the same release.
+- **Publishing without a part.** The site reads the browser, the large-dom table and the scale
+  curve, so a session without one of them is not published. Only when the maintainer names the
+  large-dom table or the scale curve (`publish-without`) is a session published without it, its
+  section saying it is missing and why; the browser is never left out, since the site's headline
+  reads it.
 
 ## The machine
 
