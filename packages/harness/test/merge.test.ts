@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test"
 
-import { merge } from "../src/merge.ts"
+import { merge, mergeParts, missingOptions } from "../src/merge.ts"
 import { renderReport } from "../src/report.ts"
 import { conformanceOutcome, tabulate } from "../src/results.ts"
 import type { Meta, Results } from "../src/results.ts"
@@ -192,6 +192,136 @@ describe("merge", () => {
     // Without a runner, both halves ran on one machine: nothing to tell apart.
     const local = { ...curve, meta: { ...curve.meta, runner: undefined } }
     expect(renderReport(merge(session, local))).not.toContain("its own runner")
+  })
+})
+
+describe("merge, with a part that stopped", () => {
+  const stopped = {
+    planned: ["builds" as const, "runtime" as const, "editor" as const],
+    completed: ["builds" as const],
+    failed: {
+      phase: "runtime" as const,
+      error: "a server did not start\nits output",
+    },
+  }
+
+  it("refuses a partial session or scale curve: nothing is published without them", () => {
+    expect(() =>
+      merge({ ...session, meta: { ...meta, partial: stopped } }, curve)
+    ).toThrow(
+      "the session is partial, its run stopped in runtime (a server did not start); it finished builds"
+    )
+    expect(() =>
+      merge(session, {
+        ...curve,
+        meta: {
+          ...curve.meta,
+          partial: { planned: ["scale-curve"], completed: [] },
+        },
+      })
+    ).toThrow(
+      "the scale curve is partial, its run was stopped before it ended; no phase finished"
+    )
+  })
+
+  it("leaves out a partial previous release or conformance, and the report says why", () => {
+    const merged = merge(
+      { ...session, meta: { ...meta, conformance: { web: "not run" } } },
+      curve,
+      {
+        ...previousPart,
+        meta: {
+          ...previousPart.meta,
+          partial: { planned: ["builds"], completed: [] },
+        },
+      },
+      {
+        meta: {
+          ...meta,
+          conformance: { web: "passed" },
+          part: "conformance",
+          partial: {
+            planned: ["builds", "conformance", "large-dom"],
+            completed: ["builds", "conformance"],
+          },
+        },
+        rows: [],
+        comparisons: [],
+      }
+    )
+    expect(merged.rows.some((row) => row.corpus.startsWith("previous/"))).toBe(
+      false
+    )
+    expect(merged.meta.previous).toBeUndefined()
+    // Not the partial part's "passed": the session stays unchecked, so it is a prerelease.
+    expect(merged.meta.conformance.web).toBe("not run")
+    expect(merged.meta.missingParts).toEqual({
+      previous:
+        "its part is partial, its run was stopped before it ended; no phase finished",
+      conformance:
+        "its part is partial, its run was stopped before it ended; it finished builds, conformance",
+    })
+    const report = renderReport(merged)
+    expect(report).toContain(
+      "## Against the previous release\n\nNot in this session: its part is partial"
+    )
+    expect(report).toContain(
+      "Conformance is not in this session: its part is partial"
+    )
+  })
+
+  it("says why a part the workflow could not hand over is missing", () => {
+    const merged = mergeParts(session, [curve], {
+      missing: missingOptions([
+        "--missing",
+        "previous=its job ended in failure",
+      ]),
+    })
+    expect(merged.meta.missingParts).toEqual({
+      previous: "its job ended in failure",
+    })
+    expect(renderReport(merged)).toContain(
+      "Not in this session: its job ended in failure."
+    )
+    // A part that is there after all wins over the note.
+    expect(
+      mergeParts(session, [curve, previousPart], {
+        missing: { previous: "its job ended in failure" },
+      }).meta.missingParts
+    ).toBeUndefined()
+    expect(() => missingOptions(["--missing", "curve=why"])).toThrow(
+      "--missing wants previous=<why> or conformance=<why>"
+    )
+  })
+
+  it("keeps why a conformance run gave no verdict, and drops it with the outcome it explained", () => {
+    const measuring: Results = {
+      ...session,
+      meta: {
+        ...meta,
+        conformance: { web: "failed", blocks: "not run" },
+        conformanceFailures: { web: "could not run (exit 2)" },
+      },
+    }
+    const checked: Results = {
+      meta: {
+        ...meta,
+        conformance: { web: "passed", blocks: "failed" },
+        conformanceFailures: {
+          blocks: "timed out: it did not finish within 90 min",
+        },
+        part: "conformance",
+      },
+      rows: [],
+      comparisons: [],
+    }
+    const merged = merge(measuring, curve, checked)
+    expect(merged.meta.conformanceFailures).toEqual({
+      blocks: "timed out: it did not finish within 90 min",
+    })
+    expect(renderReport(merged)).toContain(
+      "`blocks` (failed: timed out: it did not finish within 90 min)"
+    )
   })
 })
 

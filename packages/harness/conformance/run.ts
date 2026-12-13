@@ -19,7 +19,9 @@
  *   scale-curve 3004  3341    3342      3343
  *
  * `--serve` starts `vite preview` for every build first (four, five with `--naming`) and stops them
- * at the end. The baseline checkouts are `STYLEX_DIR`, `STYLEX_SWC_DIR` and `TAILWIND_DIR`, by
+ * at the end, or on SIGTERM, which a session sends a run that outlives its time limit
+ * (`src/check-conformance.ts`): the comparison running then is stopped too, so nothing it started
+ * keeps the machine busy while the session measures. The baseline checkouts are `STYLEX_DIR`, `STYLEX_SWC_DIR` and `TAILWIND_DIR`, by
  * default `baselines/stylex`, `baselines/stylex-swc` and `baselines/tailwind` in this repository;
  * every build must already exist (`dist/`).
  *
@@ -32,7 +34,8 @@
  * comparison has no arbiter: both compile the same sources, so any difference is the compiler's;
  * nor has the naming one, whose builds differ only in their class names.
  */
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
+import type { ChildProcess } from "node:child_process"
 import path from "node:path"
 
 import { servePreviews, stopPreviews } from "../src/preview.ts"
@@ -146,7 +149,9 @@ const passed = args.filter(
 async function serve() {
   try {
     return await servePreviews(
-      Object.entries(builds).map(([name, build]) => ({ name, ...build }))
+      Object.entries(builds).map(([name, build]) => ({ name, ...build })),
+      // Known before they answer, so a SIGTERM while they start stops them too.
+      { started: (server) => servers.push(server) }
     )
   } catch (error) {
     console.error((error as Error).message)
@@ -154,31 +159,51 @@ async function serve() {
   }
 }
 
-const servers = args.includes("--serve") ? await serve() : []
+/** The comparison running now, stopped with the servers on SIGTERM. */
+let comparing: ChildProcess | undefined
+let servers: ChildProcess[] = []
+process.once("SIGTERM", () => {
+  comparing?.kill("SIGTERM")
+  stopPreviews(servers)
+  console.error(`conformance: ${app} stopped by SIGTERM`)
+  process.exit(143)
+})
+
+/** One `compare.ts` run; its exit status. Awaited, so a SIGTERM is handled while it runs. */
+const compare = (argv: string[]) =>
+  new Promise<number | null>((resolve) => {
+    comparing = spawn(process.execPath, argv, { stdio: "inherit" })
+    comparing.once("error", (error) => {
+      console.error(error.message)
+      resolve(null)
+    })
+    comparing.once("exit", (code) => resolve(code))
+  })
+
 let failed = false
-for (const [label, actual, expected, arbiter] of [
-  [
-    "stylex",
-    builds.kirana!.url,
-    builds.stylex!.url,
-    ["--original", builds.tailwind!.url],
-  ],
-  [
-    "tailwind",
-    builds.kirana!.url,
-    builds.tailwind!.url,
-    ["--port-of", builds.stylex!.url],
-  ],
-  ["stylex-swc", builds["stylex-swc"]!.url, builds.stylex!.url, []],
-  ...(naming
-    ? ([[naming, builds[naming]!.url, builds.kirana!.url, []]] as const)
-    : []),
-] as const) {
-  const shard = option("shard")?.replace("/", "-of-")
-  const suffix = args.includes("--states") ? "-states" : ""
-  const result = spawnSync(
-    process.execPath,
+try {
+  servers = args.includes("--serve") ? await serve() : []
+  for (const [label, actual, expected, arbiter] of [
     [
+      "stylex",
+      builds.kirana!.url,
+      builds.stylex!.url,
+      ["--original", builds.tailwind!.url],
+    ],
+    [
+      "tailwind",
+      builds.kirana!.url,
+      builds.tailwind!.url,
+      ["--port-of", builds.stylex!.url],
+    ],
+    ["stylex-swc", builds["stylex-swc"]!.url, builds.stylex!.url, []],
+    ...(naming
+      ? ([[naming, builds[naming]!.url, builds.kirana!.url, []]] as const)
+      : []),
+  ] as const) {
+    const shard = option("shard")?.replace("/", "-of-")
+    const suffix = args.includes("--states") ? "-states" : ""
+    const status = await compare([
       path.join(import.meta.dirname, "compare.ts"),
       "--actual",
       actual,
@@ -199,12 +224,12 @@ for (const [label, actual, expected, arbiter] of [
           : ["--crawl"]),
       ...arbiter,
       ...passed,
-    ],
-    { stdio: "inherit" }
-  )
-  failed ||= result.status !== 0
-  // States compare against the StyleX port only.
-  if (args.includes("--states")) break
+    ])
+    failed ||= status !== 0
+    // States compare against the StyleX port only.
+    if (args.includes("--states")) break
+  }
+} finally {
+  stopPreviews(servers)
 }
-stopPreviews(servers)
 process.exitCode = failed ? 1 : 0

@@ -14,15 +14,23 @@
  * discarded. Every round's numbers are kept: the build's wall time, and, for every client asset
  * of the type, the CSS and JavaScript raw, gzip -9 and brotli 11 (each file compressed on its own,
  * as a browser receives it), and the stylesheet's rule and declaration counts.
+ *
+ * A build's output goes to a log file, overwritten by the next build, and a build that fails stops
+ * the measure with the end of that output in its error: Vite prints errors only (`--logLevel
+ * error`), so its size report, which compresses every asset, is never part of the time.
  */
 import { spawnSync } from "node:child_process"
 import {
+  closeSync,
   existsSync,
+  mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { brotliCompressSync, constants, gzipSync } from "node:zlib"
 
@@ -67,28 +75,62 @@ const brotli = (file: Buffer) =>
     params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
   }).length
 
-/** One cold build of an app, and what it shipped. */
-function buildOnce(label: string, directory: string) {
+/**
+ * Why a build failed, in words a log can be read by: how it ended, then the end of what it
+ * printed.
+ */
+export function buildFailure(
+  { label, directory }: { label: string; directory: string },
+  {
+    status,
+    signal,
+    error,
+    output,
+  }: {
+    status: number | null
+    signal?: string | null
+    error?: Error
+    output: string
+  }
+): string {
+  const how = error
+    ? error.message
+    : status === null
+      ? `stopped by ${signal ?? "a signal"}`
+      : `exit ${status}`
+  const printed = output.trim()
+  return `${label}: the build failed in ${directory} (${how})${printed ? `\n${printed.slice(-4000)}` : ""}`
+}
+
+/** One cold build of an app, and what it shipped. `log` takes the build's output. */
+function buildOnce(label: string, directory: string, log: string) {
   const { env, dist } = variant(label)
   rmSync(path.join(directory, dist), { recursive: true, force: true })
   rmSync(path.join(directory, "node_modules/.vite"), {
     recursive: true,
     force: true,
   })
+  const file = openSync(log, "w")
   const started = performance.now()
   // `--silent` keeps Bun from echoing the script, so the log names each build instead.
   const result = spawnSync(
     "bun",
-    ["run", "--silent", "build", "--logLevel", "silent"],
+    ["run", "--silent", "build", "--logLevel", "error"],
     {
       cwd: directory,
       env: { ...process.env, ...env },
-      stdio: ["ignore", "ignore", "inherit"],
+      stdio: ["ignore", file, file],
     }
   )
   const build = performance.now() - started
+  closeSync(file)
   if (result.status !== 0)
-    throw new Error(`${label}: the build failed in ${directory}`)
+    throw new Error(
+      buildFailure(
+        { label, directory },
+        { ...result, output: readFileSync(log, "utf8") }
+      )
+    )
   const css = assets(path.join(directory, dist), ".css")
   const js = assets(path.join(directory, dist), ".js")
   const counts = css
@@ -142,6 +184,10 @@ export function measureBuilds({
           "Every implementation must have the app, or the comparison is not like for like."
       )
   }
+  const output = path.join(
+    mkdtempSync(path.join(tmpdir(), "kirana-lab-build-")),
+    "build.log"
+  )
   const results: BuildResults = Object.fromEntries(
     apps.map((app) => [
       app,
@@ -156,7 +202,7 @@ export function measureBuilds({
     )
     for (const app of apps) {
       for (const [label, root] of labels) {
-        const measured = buildOnce(label, path.join(root, "apps", app))
+        const measured = buildOnce(label, path.join(root, "apps", app), output)
         log(`  ${label} ${app}: ${(measured.build / 1000).toFixed(2)} s`)
         if (round < 0) continue
         for (const [metric, value] of Object.entries(measured))

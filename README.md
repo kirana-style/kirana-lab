@@ -65,6 +65,11 @@ A session runs when Kirana publishes a release, every Monday against npm's `late
 (Actions, then `bench`, then Run workflow). A release marked as a pre-release did not pass
 conformance: its numbers are kept for the record and never quoted.
 
+A job that fails still keeps its files as an artifact of the run: they are written after every
+phase, and a file from a session that stopped says so (`meta.partial`). Such a file is never
+published; [METHODOLOGY.md](METHODOLOGY.md#a-session-that-stops) says what happens to it, and what a
+missing sample or a missing part means.
+
 ## License
 
 MIT.

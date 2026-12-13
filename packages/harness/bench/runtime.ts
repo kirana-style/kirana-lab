@@ -27,12 +27,17 @@
  * The CPU is throttled (4× and 6×) because a fast desktop hides exactly the differences this is
  * looking for. Rounds are interleaved across builds so that a machine that warms up or throttles
  * does it to all of them.
+ *
+ * A hover that fails leaves its run without a hover: that run's hover, hover recalculations and
+ * layout (which spans the hovers) are recorded as missing, with why (`missing`), never as the 0 or
+ * the short time a hover that did not happen would read as.
  */
+import type { ChildProcess } from "node:child_process"
 import { writeFileSync } from "node:fs"
 import path from "node:path"
 
 import { chromium } from "playwright"
-import type { CDPSession, Page } from "playwright"
+import type { Browser, CDPSession, Page } from "playwright"
 
 import { servePreviews, stopPreviews } from "../src/preview.ts"
 import { VARIANTS } from "../src/targets.ts"
@@ -166,7 +171,7 @@ async function grow(page: Page, target: number): Promise<number> {
   }, target)
 }
 
-type Sample = {
+export type Sample = {
   /** Switching colour scheme: every token and every `light-dark()` on the page re-resolves. */
   scheme: number
   schemeRecalcs: number
@@ -175,6 +180,8 @@ type Sample = {
   stateRecalcs: number
   layout: number
   frames: number[]
+  /** Why a hover failed, when one did: the hover numbers and the layout are then not this run's. */
+  hoverFailed?: string
 }
 
 /** What switching to dark mode does to the root element, in this build's own terms. */
@@ -265,8 +272,11 @@ async function measure(
   const switched = await metrics(session)
 
   const target = page.locator("button, a, [data-slot]").first()
+  let hoverFailed: string | undefined
   for (let i = 0; i < 10; i++) {
-    await target.hover({ force: true, timeout: 5000 }).catch(() => {})
+    await target
+      .hover({ force: true, timeout: 5000 })
+      .catch((error: Error) => (hoverFailed ??= error.message.split("\n")[0]))
     await page.mouse.move(0, 0)
   }
   const hovered = await metrics(session)
@@ -303,6 +313,7 @@ async function measure(
     stateRecalcs: hovered.recalcCount - switched.recalcCount,
     layout: hovered.layoutDuration - start.layoutDuration,
     frames,
+    ...(hoverFailed ? { hoverFailed } : {}),
   }
 }
 
@@ -317,6 +328,9 @@ export type RuntimeSamples = {
   framesP95: number[]
 }
 
+/** The runs of one build that gave no sample of a measure, each "round 3: why". */
+export type RuntimeMissing = Partial<Record<keyof RuntimeSamples, string[]>>
+
 export type RuntimeResults = {
   app: string
   route: string
@@ -325,6 +339,8 @@ export type RuntimeResults = {
   elements: Record<string, number>
   /** throttling rate → build → samples. */
   samples: Record<number, Record<string, RuntimeSamples>>
+  /** throttling rate → build → the runs left out of `samples`, with why. */
+  missing: Record<number, Record<string, RuntimeMissing>>
 }
 
 const p95 = (list: number[]) => {
@@ -332,6 +348,34 @@ const p95 = (list: number[]) => {
   return (
     sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0
   )
+}
+
+/** The measures a failed hover leaves without this run's number. */
+const HOVERED = ["hover", "hoverRecalcs", "layout"] as const
+
+/**
+ * Adds one run's numbers to a build's samples. A run whose hover failed adds no hover numbers and
+ * no layout, and says why in `missing`: a hover that did not happen must not read as a cheap one.
+ */
+export function record(
+  into: RuntimeSamples,
+  missing: RuntimeMissing,
+  sample: Sample,
+  round: number
+) {
+  into.scheme.push(sample.scheme)
+  into.schemeRecalcs.push(sample.schemeRecalcs)
+  into.framesP95.push(p95(sample.frames))
+  if (sample.hoverFailed !== undefined) {
+    for (const metric of HOVERED)
+      (missing[metric] ??= []).push(
+        `round ${round + 1}: the hover failed (${sample.hoverFailed})`
+      )
+    return
+  }
+  into.hover.push(sample.state)
+  into.hoverRecalcs.push(sample.stateRecalcs)
+  into.layout.push(sample.layout)
 }
 
 export async function measureRuntime({
@@ -345,17 +389,20 @@ export async function measureRuntime({
   naming,
 }: RuntimeOptions = {}): Promise<RuntimeResults> {
   const builds = buildsFor(app, also, naming)
-  const servers = start
-    ? await servePreviews(
+  const samples: Record<number, Record<string, RuntimeSamples>> = {}
+  const missing: Record<number, Record<string, RuntimeMissing>> = {}
+  const domSize: Record<string, number> = {}
+  // Started inside the `try`, so a browser that does not launch still stops the servers.
+  let servers: ChildProcess[] = []
+  let browser: Browser | undefined
+  try {
+    if (start)
+      servers = await servePreviews(
         Object.entries(builds).map(([name, build]) => ({ name, ...build }))
       )
-    : []
-  const browser = await chromium.launch({
-    channel: process.env.KIRANA_CHROME_CHANNEL ?? "chrome",
-  })
-  const samples: Record<number, Record<string, RuntimeSamples>> = {}
-  const domSize: Record<string, number> = {}
-  try {
+    browser = await chromium.launch({
+      channel: process.env.KIRANA_CHROME_CHANNEL ?? "chrome",
+    })
     for (const rate of throttles) {
       samples[rate] = Object.fromEntries(
         Object.keys(builds).map((name) => [
@@ -369,6 +416,9 @@ export async function measureRuntime({
             framesP95: [],
           },
         ])
+      )
+      missing[rate] = Object.fromEntries(
+        Object.keys(builds).map((name) => [name, {}])
       )
       for (let round = 0; round < rounds; round++) {
         // Interleaved: one run of each build before the next run of any.
@@ -386,21 +436,22 @@ export async function measureRuntime({
           await session.send("Emulation.setCPUThrottlingRate", { rate })
           await page.waitForTimeout(300)
           const sample = await measure(page, session, modes)
-          const into = samples[rate]![name]!
-          into.scheme.push(sample.scheme)
-          into.schemeRecalcs.push(sample.schemeRecalcs)
-          into.hover.push(sample.state)
-          into.hoverRecalcs.push(sample.stateRecalcs)
-          into.layout.push(sample.layout)
-          into.framesP95.push(p95(sample.frames))
+          record(samples[rate]![name]!, missing[rate]![name]!, sample, round)
           await session.send("Emulation.setCPUThrottlingRate", { rate: 1 })
           await page.close()
         }
       }
     }
-    return { app, route, chrome: browser.version(), elements: domSize, samples }
+    return {
+      app,
+      route,
+      chrome: browser.version(),
+      elements: domSize,
+      samples,
+      missing,
+    }
   } finally {
-    await browser.close()
+    await browser?.close()
     stopPreviews(servers)
   }
 }

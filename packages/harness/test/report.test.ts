@@ -6,7 +6,7 @@ import {
   ratioParts,
   renderReport,
 } from "../src/report.ts"
-import { tabulate } from "../src/results.ts"
+import { missingSamples, tabulate } from "../src/results.ts"
 import type { Meta, Results } from "../src/results.ts"
 
 const meta: Meta = {
@@ -465,5 +465,86 @@ describe("renderReport", () => {
       "must not be quoted"
     )
     expect(renderReport(results())).not.toContain("must not be quoted")
+  })
+
+  it("says a partial session is partial, what it finished and why it stopped", () => {
+    const report = renderReport({
+      ...results(),
+      meta: {
+        ...meta,
+        partial: {
+          planned: ["builds", "runtime", "large-dom", "editor"],
+          completed: ["builds"],
+          failed: {
+            phase: "runtime",
+            error: "kirana: http://localhost:3401 did not answer\nits output",
+          },
+        },
+      },
+    })
+    expect(report).toContain(
+      "> **A partial session.** It stopped in runtime: of builds, runtime, large-dom, editor, only builds was finished."
+    )
+    expect(report).toContain(
+      "> kirana: http://localhost:3401 did not answer\n> its output"
+    )
+    expect(renderReport(results())).not.toContain("partial session")
+  })
+
+  it("shows rounds that gave no sample as missing, never as a number", () => {
+    const cells = [
+      {
+        tier: "C" as const,
+        corpus: "three-way/web",
+        scenario: "CPU throttled 4×, about 6000 elements",
+        metric: "hoverRecalcs",
+        unit: "count",
+        labels: ["throttle-4"],
+        samples: { kirana: [19, 19], stylex: [19, 19, 19], tailwind: [] },
+        missing: {
+          kirana: ["round 2: the hover failed (Timeout 5000ms exceeded.)"],
+          tailwind: [
+            "round 1: the hover failed (Timeout 5000ms exceeded.)",
+            "round 2: the hover failed (Timeout 5000ms exceeded.)",
+            "round 3: the hover failed (Timeout 5000ms exceeded.)",
+          ],
+        },
+      },
+      {
+        tier: "D" as const,
+        corpus: "editor",
+        scenario: "the three apps",
+        metric: "check",
+        unit: "ms",
+        labels: [],
+        samples: { kirana: [] },
+        missing: {
+          kirana: ["round 1: kirana-style check ended with exit 101"],
+        },
+      },
+    ]
+    const tabulated = tabulate(cells)
+    // No row for a target with no sample: the 0 a failed hover reads as is never a sample.
+    expect(
+      tabulated.rows.find((row) => row.target === "tailwind")
+    ).toBeUndefined()
+    expect(
+      tabulated.rows.find((row) => row.target === "kirana")?.samples
+    ).toEqual([19, 19])
+    const report = renderReport({
+      meta: { ...meta, missing: missingSamples(cells) },
+      ...tabulated,
+    })
+    expect(report).toContain(
+      "| Hover, recalcs | 19 · 1 missing | 19 | missing |"
+    )
+    expect(report).toContain("## Missing samples")
+    expect(report).toContain(
+      "- **Hover, recalcs**, `apps/web`, CPU throttled 4×, about 6000 elements, Tailwind CSS: round 1: the hover failed"
+    )
+    expect(report).toContain(
+      "| kirana-style check | missing in every round | – |"
+    )
+    expect(renderReport(results())).not.toContain("Missing samples")
   })
 })

@@ -117,6 +117,31 @@ describe("servePreviews", () => {
     await expect(fetch(`http://localhost:${first}`)).rejects.toThrow()
   })
 
+  it("names each server as it starts, before it answers, so a caller stopped meanwhile can stop it", async () => {
+    const directory = app()
+    const port = await freePort()
+    const seen: number[] = []
+    let answered = false
+    // Answers only after a while: the server is named before then.
+    const slow = `setTimeout(() => require("node:http").createServer((_, response) => response.end("ok")).listen(${port}), 300)`
+    const waiting = servePreviews(
+      [{ name: "kirana", url: `http://localhost:${port}`, directory }],
+      {
+        command: node(slow),
+        pause: 20,
+        started: (server) => seen.push(server.pid!),
+      }
+    ).then((servers) => {
+      answered = true
+      return servers
+    })
+    expect(seen).toHaveLength(1)
+    expect(answered).toBe(false)
+    const servers = await waiting
+    stopPreviews(servers)
+    expect(servers.map((server) => server.pid)).toEqual(seen)
+  })
+
   it("names the build that is missing before it starts anything", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "kirana-lab-test-"))
     await expect(

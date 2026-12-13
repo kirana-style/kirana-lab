@@ -20,11 +20,21 @@
  *
  * A round's numbers are its p50 and p95, so a cell holds one value per round, and the rounds give
  * the median and its range as every other tier does. `kirana-style check` over the web app and the
- * UI package is timed once per round, cold.
+ * UI package is timed once per round, cold. It exits 0, or 1 when it reports an error: any other end
+ * (a crash, a signal, a configuration it refused) is no check run, so its time is recorded as
+ * missing, with how it ended (`missing.check`), never as a sample.
  */
 import { spawn, spawnSync } from "node:child_process"
 import type { ChildProcess } from "node:child_process"
-import { readFileSync, readdirSync, writeFileSync } from "node:fs"
+import {
+  closeSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 
@@ -61,6 +71,8 @@ export type EditorResults = {
   hovers: number
   edits: number
   samples: EditorSamples
+  /** Rounds that gave no sample of a measure, each "round 3: why". */
+  missing: Partial<Record<keyof EditorSamples, string[]>>
 }
 
 const percentile = (values: number[], p: number) => {
@@ -278,15 +290,45 @@ async function session(files: string[], hovers: number, edits: number) {
   }
 }
 
-/** One cold `kirana-style check` of the web app and the UI package. */
-function check(): number {
+/** Where `check` keeps the standard error of its run, overwritten by the next. */
+let checkLog: string | undefined
+
+/**
+ * One cold `kirana-style check` of the web app and the UI package: its milliseconds, or how it
+ * ended when it did not finish as a check does. Diagnostics make the exit code 1, as they should;
+ * anything else is not a check that ran. Its output is not read, as before; what it prints on
+ * standard error goes to a file, read only when the run is not a check.
+ */
+export function check({
+  command = COMMAND,
+  args = ["check", "src", "../../packages/ui/src"],
+  cwd = APPS[0]!,
+}: { command?: string; args?: string[]; cwd?: string } = {}):
+  | { ms: number }
+  | { failed: string } {
+  checkLog ??= path.join(
+    mkdtempSync(path.join(tmpdir(), "kirana-lab-check-")),
+    "stderr.log"
+  )
+  const log = checkLog
+  const file = openSync(log, "w")
   const started = performance.now()
-  // Diagnostics make the exit code 1, as they should; the time is what is measured here.
-  spawnSync(COMMAND, ["check", "src", "../../packages/ui/src"], {
-    cwd: APPS[0],
-    stdio: "ignore",
+  const result = spawnSync(command, args, {
+    cwd,
+    stdio: ["ignore", "ignore", file],
   })
-  return performance.now() - started
+  const ms = performance.now() - started
+  closeSync(file)
+  if (result.status === 0 || result.status === 1) return { ms }
+  const how = result.error
+    ? result.error.message
+    : result.status === null
+      ? `stopped by ${result.signal ?? "a signal"}`
+      : `exit ${result.status}`
+  const printed = readFileSync(log, "utf8").trim().split("\n").at(-1)
+  return {
+    failed: `kirana-style check ended with ${how}${printed ? `: ${printed.slice(0, 300)}` : ""}`,
+  }
 }
 
 export async function measureEditor({
@@ -313,20 +355,22 @@ export async function measureEditor({
     memoryEnd: [],
     check: [],
   }
+  const missing: EditorResults["missing"] = {}
   let targets = 0
   for (let round = -warmup; round < rounds; round++) {
     const result = await session(files, hovers, edits)
     const checked = check()
     targets = result.targets
     log(
-      `  editor ${round < 0 ? "warm-up" : `round ${round + 1}`}: hover p95 ${result.hoverP95.toFixed(1)} ms, diagnostics p95 ${result.diagnosticsP95.toFixed(1)} ms, check ${(checked / 1000).toFixed(2)} s`
+      `  editor ${round < 0 ? "warm-up" : `round ${round + 1}`}: hover p95 ${result.hoverP95.toFixed(1)} ms, diagnostics p95 ${result.diagnosticsP95.toFixed(1)} ms, check ${"ms" in checked ? `${(checked.ms / 1000).toFixed(2)} s` : `not timed, ${checked.failed}`}`
     )
     if (round < 0) continue
     for (const key of Object.keys(result) as (keyof typeof result)[])
       if (key !== "targets") samples[key].push(result[key])
-    samples.check.push(checked)
+    if ("ms" in checked) samples.check.push(checked.ms)
+    else (missing.check ??= []).push(`round ${round + 1}: ${checked.failed}`)
   }
-  return { files: files.length, targets, hovers, edits, samples }
+  return { files: files.length, targets, hovers, edits, samples, missing }
 }
 
 if (import.meta.main) {
