@@ -216,7 +216,9 @@ too, beside this one in the same rounds, on one machine.
   than as a check does (exit 0, or 1 for errors reported) is not timed. Each such round is listed
   in `meta.missing` with why, every cell it belongs to says how many are missing, and the report
   lists them under "Missing samples". The medians and intervals are those of the rounds that gave
-  a sample.
+  a sample. The hovers start once the page has drawn the frame the colour-scheme switches before
+  them leave owed, inside the hover's window and outside its time limit: on a slower machine that
+  frame takes longer, and the hover still happens.
 
 ## A session that stops
 
