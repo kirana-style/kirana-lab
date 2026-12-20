@@ -37,7 +37,7 @@ import { writeFileSync } from "node:fs"
 import path from "node:path"
 
 import { chromium } from "playwright"
-import type { Browser, CDPSession, Page } from "playwright"
+import type { Browser, CDPSession, Locator, Page } from "playwright"
 
 import { servePreviews, stopPreviews } from "../src/preview.ts"
 import { VARIANTS } from "../src/targets.ts"
@@ -242,6 +242,36 @@ const APPLY = (root: Root) => {
   for (const [name, value] of root.attributes) element.setAttribute(name, value)
 }
 
+/** Resolves once the page has drawn two frames: the one it owes, then the next. */
+export const nextFrames = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  )
+
+/**
+ * Ten hovers of one element, each followed by moving away, and why the first that failed did.
+ *
+ * The colour-scheme switches before them leave the page owing a frame, which the first hover used
+ * to wait for inside its own 5 s: Tailwind's took 3.3 s at 6× on a developer machine, and on a
+ * slower runner every first hover of the 6× rounds timed out. The frame is waited for here, inside
+ * the hover's window and outside its timeout, so the window counts what it did before (whatever
+ * the frame recalculates was the first hover's then too) and a slow machine no longer fails it.
+ */
+export async function hovers(
+  page: Pick<Page, "evaluate" | "mouse">,
+  target: Pick<Locator, "hover">
+): Promise<string | undefined> {
+  await page.evaluate(nextFrames)
+  let failed: string | undefined
+  for (let i = 0; i < 10; i++) {
+    await target
+      .hover({ force: true, timeout: 5000 })
+      .catch((error: Error) => (failed ??= error.message.split("\n")[0]))
+    await page.mouse.move(0, 0)
+  }
+  return failed
+}
+
 /**
  * One measurement pass: three invalidations, then frame times across a burst.
  *
@@ -270,15 +300,10 @@ async function measure(
     { roots: modes, apply: APPLY.toString() }
   )
   const switched = await metrics(session)
-
-  const target = page.locator("button, a, [data-slot]").first()
-  let hoverFailed: string | undefined
-  for (let i = 0; i < 10; i++) {
-    await target
-      .hover({ force: true, timeout: 5000 })
-      .catch((error: Error) => (hoverFailed ??= error.message.split("\n")[0]))
-    await page.mouse.move(0, 0)
-  }
+  const hoverFailed = await hovers(
+    page,
+    page.locator("button, a, [data-slot]").first()
+  )
   const hovered = await metrics(session)
 
   // Frame times across a burst of the same work, sampled in the page.
